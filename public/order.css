@@ -1,0 +1,76 @@
+/* 明确区分本次勾选、普通浏览焦点和已经登记的状态。 */
+.is-multi .game-row.in-basket{background:#115543;color:#fff;border-color:#134b3d;box-shadow:inset 4px 0 #c7f770;opacity:1}
+.is-multi .game-row.in-basket:enabled:hover{background:#164c40}
+.is-multi .game-row.in-basket+.game-row.in-basket{margin-top:3px}
+.is-multi .in-basket .seq,.is-multi .in-basket .meta{color:#c6e4da}
+.is-multi .in-basket .tag{background:none;color:#ecfff5;padding:0}
+.is-multi .in-basket .tag.issue{color:#ffe4ad}
+.game-row.in-basket .meta{flex-wrap:wrap;row-gap:3px}
+.picked-label{font-weight:660;color:#124733;background:#d3fa87;padding:1px 6px;border-radius:4px;font-size:.76rem;line-height:1.42}
+.is-multi .game-row.selected .select-mark{background:#d2fa8c;border-color:#d2fa8c;color:#0c4433;width:21px;height:21px}
+.is-multi .in-basket:focus-visible{outline:2px solid #ddf9a8;outline-offset:-5px}
+.is-multi .in-basket .game-cost strong{font-size:1.05rem}
+.game-row.in-basket:not(.selected){box-shadow:inset 3px 0 #379172;background:#eff9f3}
+.quick-row{padding-inline:10px;border:1px solid var(--thin);border-radius:10px;margin-bottom:8px}
+.quick-row:has(input:checked){background:#ebf7f1;border-color:#67a890;box-shadow:inset 3px 0 #156954}
+#filters button[data-id=picked]{color:var(--pine);font-weight:630}
+#filters button[data-id=picked] span{background:#d8f4a5;color:#134634;border-radius:5px;padding:1px 5px}
+.is-multi #filters{gap:clamp(12px,1.6vw,25px)}
+.start-order{padding:21px 0 23px;border-bottom:1px solid var(--thin)}
+.start-order>p,.paste-rule{font-size:.85rem;line-height:1.55;color:var(--muted);margin:5px 0 12px}
+.paste-rule{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:8px 0 6px;flex-wrap:wrap}
+.paste-rule button{color:var(--green);font-weight:550}
+.batch-detail .begin-batch{padding:22px 0 14px}
+.begin-batch h3{font-size:1rem}
+.begin-batch+.batch-hint{text-align:center;font-size:.83rem}
+.order-slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.photo-cell{position:relative;min-width:0}
+.photo-cell>button:first-child{display:flex;gap:9px;width:100%;text-align:left;min-height:76px;padding:11px 6px;border:1px dashed #8dbbaa;border-radius:10px;background:#f5fbf8;color:var(--pine);font-size:.94rem}
+.photo-cell>button:first-child:hover,.order-slots.is-dragging .photo-cell>button:first-child{background:#e4f4ed;border-color:#287d61}
+.photo-cell strong,.photo-cell small{display:block;line-height:1.52}
+.photo-cell small{font-size:.8rem;color:#59736b}
+.photo-cell img{width:45px;height:43px;object-fit:contain;background:#152230;border-radius:5px}
+.slot-add{border-radius:50%;width:28px;height:28px;background:#e0f0e8;display:grid;place-items:center;color:#176954}
+.photo-cell.loaded>button:first-child{border:1px solid #c8dcd2;cursor:zoom-in;background:white}
+.photo-cell .remove{right:-3px;top:-5px;width:20px;height:20px}
+.order-pics{margin:16px 0 8px}
+.order-detail .photo-cell>button:first-child{min-height:64px;padding-block:8px}
+.order-lines{max-height:clamp(235px,40vh,418px);overflow:auto;scrollbar-width:thin;margin-top:7px}
+.order-line,.verify-line{display:grid;gap:10px;align-items:center;border-bottom:1px solid var(--thin);padding:8px 0;grid-template-columns:68px minmax(0,1fr) auto 22px;min-height:53px}
+.order-lines.locked .order-line{grid-template-columns:68px minmax(0,1fr) auto}
+.order-line strong,.verify-line strong{font-size:.95rem;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.38}
+.order-line small,.verify-line small{color:var(--muted);font-size:.81rem;line-height:1.5}
+.order-line small em{color:var(--green);font-weight:600;margin-left:8px}
+.order-line .icon-btn{height:29px;width:22px}
+.order-line .part-input{height:33px;width:88px}
+.order-line b{font-size:.98rem;padding:4px 8px;color:var(--green)}
+.order-line.recorded .art{opacity:.75}
+.order-detail .money{margin:13px 0;justify-content:space-between}
+.order-detail .amount-input{max-width:200px;height:39px;overflow:hidden}
+.order-detail .amount-input input{text-align:right}
+.order-detail .amount-input:has(input:read-only){background:var(--field);border-color:var(--thin)}
+.order-detail .amount-input:has(input:read-only) input{background:transparent;color:var(--pine);font-weight:670}
+.order-detail .hint,.order-detail .alert,.order-detail .secondary-btn,.order-progress{margin-bottom:12px}
+.order-progress{display:flex;gap:8px;align-items:center;color:var(--pine);background:var(--soft);border-radius:8px;padding:8px 12px;font-weight:560;font-size:.93rem;line-height:1.55}
+.order-progress .quiet{margin-left:auto;padding-block:3px}
+.verify-list{margin-top:7px}
+.verify-line{grid-template-columns:21px minmax(0,1fr) auto 75px;gap:7px;padding:10px 0;min-height:0}
+.verify-line>span{font-size:.84rem;color:var(--muted)}
+.verify-line strong{white-space:normal;overflow-wrap:anywhere}
+.verify-line b{text-align:right;color:var(--green)}
+.order-confirm .proof-check{margin-top:8px}
+.order-confirm h3{font-size:.95rem}
+.order-confirm .large-money{font-size:1.25rem;color:var(--green)}
+@media(min-width:801px) and (max-height:890px){
+ .order-pics{margin:12px 0 6px}.order-line{padding:5px 0;min-height:49px}.order-lines{max-height:320px}.order-detail .money{margin:10px 0}.order-detail .photo-cell>button:first-child{min-height:59px;padding-block:6px}
+}
+@media(min-width:801px) and (max-width:1030px),(max-width:570px){
+ .order-slots{gap:8px}.photo-cell img{width:32px;height:37px}.photo-cell>button:first-child{font-size:.88rem;gap:6px}.slot-add{width:23px;height:23px}.photo-cell small{font-size:.77rem}
+ .order-line{grid-template-columns:minmax(0,1fr) auto 21px;gap:6px}.order-lines.locked .order-line{grid-template-columns:minmax(0,1fr) auto}.order-line .art{display:none}.order-line .part-input{width:78px}.order-detail .amount-input{max-width:54%}.order-line small em{margin-left:4px}
+ .is-multi .game-row.in-basket .tag{font-size:.74rem}.is-multi .in-basket .game-cost strong{font-size:.94rem}
+}
+@media(max-width:390px){.verify-line{grid-template-columns:16px minmax(0,1fr) auto 56px}.verify-line b{font-size:.93rem}.photo-cell .slot-add{display:none}.is-multi .game-row.selected .select-mark{width:19px;height:19px}.order-detail #reviewButton .icon:last-child{display:none}}
+.order-line .part-input:has(input:read-only){border-color:transparent;background:transparent;color:var(--green)}
+.order-line input:read-only{color:var(--green)}
+.order-lines{overflow-x:hidden}
+@media (min-width:801px){.order-line{padding-block:5px;min-height:49px}.order-detail .money{margin-block:9px}.order-detail .hint{font-size:.84rem;margin:4px 0 9px}}

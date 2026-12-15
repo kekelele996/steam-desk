@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>游戏采购台 · Steam</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/batch.css">
+<link rel="stylesheet" href="/order.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="navbar"><div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="游戏采购台首页"><img alt="" src="/icon.svg" width="37" height="37">游戏采购台</a>
+    <nav aria-label="主导航">
+      <button data-act="home" aria-current="page"><i data-icon="layout"></i>采购工作台</button>
+      <button data-act="history"><i data-icon="history"></i>提交记录<span id="pendingBadge" hidden></span></button>
+    </nav>
+    <div class="nav-tools">
+      <button id="sync" data-act="refresh" title="立即同步平台数据"><span class="dot"></span><span id="syncLabel">正在同步</span><i data-icon="refresh"></i></button>
+      <button class="icon-btn" data-act="settings" aria-label="浏览器设置" title="浏览器设置"><i data-icon="settings"></i></button>
+      <span class="person"><b>采</b><span>采购人</span></span>
+    </div>
+  </div></header>
+  <main class="wrap">
+    <section id="notice" aria-live="polite"></section>
+    <section id="loading" class="loading"><div class="pulse"></div><div class="pulse"></div><div class="pulse"></div><p>正在获取你的游戏清单…</p></section>
+    <div id="workspace" hidden>
+      <div class="headbar"><h1>采购账号</h1><div class="account-tools"><button class="quiet" data-act="reminders"><i data-icon="bell"></i>购买提醒</button><button class="quiet" data-act="settings"><i data-icon="sliders"></i>浏览器设置</button><button class="quick-launch" data-act="quick"><i data-icon="launch"></i>多账号快开</button></div></div>
+      <section id="accounts" aria-label="切换采购账号"></section>
+      <div class="split" id="deskSplit">
+        <section class="panel games">
+          <div class="list-title"><h2>游戏清单</h2><span id="listCount"></span><label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="搜索游戏名称或 AppID" placeholder="搜索游戏名称或 AppID" autocomplete="off" maxlength="100"><kbd>/</kbd></label><button id="multi" aria-pressed="false" data-act="multi"><i data-icon="checks"></i>多选购买</button></div>
+          <div id="filters" aria-label="游戏状态"></div>
+          <div id="gameList" tabindex="-1"></div>
+          <button id="jumpBulk" class="full primary" data-act="jump-bulk" hidden></button>
+        </section>
+        <section class="panel composer" id="composer" aria-label="购买登记"></section>
+      </div>
+    </div>
+    <div id="history" hidden></div>
+  </main>
+  <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+  <input hidden type="file" id="orderFiles" multiple accept="image/png,image/jpeg,image/webp">
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

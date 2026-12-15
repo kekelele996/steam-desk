@@ -1,0 +1,465 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDesk, repository } from '../lib/desk.mjs';
+import { makePlatform } from './platform-fixture.mjs';
+
+// 两张独立的合成像素图。服务、持久化和 OCR 均只使用本测试的内存数据。
+const detailImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const proofImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+const names = ['First Game', 'Second Game', 'Third Game', 'Fourth Game', 'Fifth Game', 'Sixth Game'];
+const prices = [2200, 2500, 3000, 3400, 3800, 4200];
+const money = cents => (cents / 100).toFixed(2);
+const ids = names.map((_, i) => String(7100100 + i));
+const refused = promise => assert.rejects(promise, err => err.status >= 400 && err.status < 500);
+
+async function setup({first = 'COMPLETED', amounts = prices, changeText} = {}) {
+  const platform = makePlatform(), storage = repository();
+  const [owner, other] = platform.data.accounts;
+  const [unpaid, , registered] = owner.games;
+  const rows = owner.games = names.map((name, i) => {
+    const previous = i === 0 && first !== 'WAIT_BUY';
+    const template = previous ? registered : unpaid;
+    return {...template, appid:ids[i], step_no:i + 1, step_label:`第 ${i + 1}/6 步`,
+      name_zh:name, name_en:name, live_price:prices[i] / 100, initial_price:prices[i] / 100,
+      store_url:`https://store.steampowered.com/app/${ids[i]}/`,
+      status:previous ? first : 'WAIT_BUY', actual_paid_amount:previous ? prices[i] / 100 : null,
+      progress_pct:previous ? (first === 'COMPLETED' ? 100 : 35) : 0,
+      completed_at:previous && first === 'COMPLETED' ? registered.completed_at : ''};
+  });
+  const total = amounts.reduce((sum, value) => sum + value, 0);
+  const texts = {
+    detail:[`Steam 账户：${owner.username}`, ...names.map((name, i) => `${name} ¥${money(amounts[i])}`),
+      `合计 ¥${money(total)}`].join('\n'),
+    proof:`下面提供了购买确认信息。\n帐户名称：${owner.username}\n合计 ¥${money(total)}\n确认代码 123456789012345`,
+  };
+  changeText?.(texts, owner.username, other);
+  const options = {platform, storage, recognize:async buffer => {
+    const image = `data:image/png;base64,${buffer.toString('base64')}`;
+    assert.ok(image === detailImage || image === proofImage);
+    return {available:true, text:image === detailImage ? texts.detail : texts.proof};
+  }};
+  const desk = createDesk(options), state = await desk.state();
+  const a = state.accounts.find(row => row.id === owner.account_id);
+  const items = a.games.map(({appid,version,mode}, i) => ({appid, version, mode, amount:money(amounts[i])}));
+  const input = {account:a.id, username:a.username, browser:'safari', revision:state.revision,
+    reminderRevision:state.reminderRevision, items, total:total === 19100 ? '191' : money(total),
+    images:[detailImage, proofImage]};
+  return {desk, input, rows, platform, storage, writes:platform.writes, restart:() => createDesk(options)};
+}
+
+const submit = (desk, input, ticket, extra = {}) => desk.orderSubmit({...input, ticket, confirm:true, ...extra});
+function complete(row) {
+  row.status = 'COMPLETED';
+  row.progress_pct = 100;
+  row.completed_at = '2026-12-01 11:00:00';
+}
+function checkUpload(write, index, cents = prices[index]) {
+  assert.equal(write.path, '/api/upload_payment_proof');
+  assert.deepEqual(write.body, {appid:ids[index], images_b64:[proofImage], actual_paid_amount:cents / 100,
+    replace:false, also_enqueue:true});
+}
+
+test('合成明细可识别六个 AppID 及 191 元合计，确认图只含账号和总额', async () => {
+  const {desk, input, writes} = await setup();
+  const detail = await desk.scan({image:detailImage});
+  const proof = await desk.scan({image:proofImage});
+  assert.deepEqual(detail.lines, ids.map((appid, i) => ({appid, amount:prices[i]})));
+  for (const scan of [detail, proof]) {
+    assert.deepEqual(scan.finals, [19100]);
+    assert.deepEqual(scan.usernames, [input.username]);
+  }
+  assert.deepEqual(proof.lines, []);
+  assert.deepEqual(writes, []);
+});
+
+test('六款合计 191 元，跳过已完成首款，每次只上传一份确认图，逐项回读后沿用原始订单', async () => {
+  const {desk, input, platform, rows, writes, storage} = await setup();
+  const original = structuredClone(input), first = structuredClone(rows[0]);
+  const report = await desk.orderReview(input);
+  assert.equal(report.total, 19100);
+  assert.deepEqual(report.items.map(({game, amount}) => [game.appid, amount]), ids.map((id, i) => [id, prices[i]]));
+  assert.deepEqual(report.warnings, []);
+  assert.deepEqual(report.done, [ids[0]]);
+  assert.ok(report.ready.includes(ids[1]) && !report.ready.includes(ids[0]));
+  assert.ok(!report.waiting?.length);
+  assert.deepEqual(writes, []);
+  const post = platform.post;
+  let readsAtPost;
+  platform.post = async (...args) => { readsAtPost = platform.reads; return post(...args); };
+  let ticket = report.ticket;
+  for (let i = 1; i < ids.length; i++) {
+    const before = platform.reads;
+    const result = await submit(desk, input, ticket);
+    assert.equal(result.ok, true);
+    assert.equal(writes.length, i);
+    assert.ok(readsAtPost > before && platform.reads > readsAtPost, '写入前后都需要独立读取平台');
+    checkUpload(writes[i - 1], i);
+    assert.deepEqual(result.done, ids.slice(0, i + 1));
+    assert.ok(result.ready.every(id => !result.done.includes(id)));
+    assert.equal(result.complete, i === ids.length - 1);
+    assert.equal(rows[i].status, 'QUEUED');
+    assert.equal(JSON.parse(rows[i].payment_proofs_json).length, 1);
+    assert.deepEqual(input, original);
+    assert.deepEqual(rows[0], first);
+    if (!result.complete) {
+      assert.ok(result.ticket && result.ticket !== ticket);
+      ticket = result.ticket;
+    }
+    complete(rows[i]);
+  }
+  assert.deepEqual(writes.map(w => w.body.actual_paid_amount), [25, 30, 34, 38, 42]);
+  assert.equal(storage.get().journal.filter(entry => entry.state === 'confirmed').length, 5);
+  assert.ok(!JSON.stringify(storage.get()).includes(detailImage));
+  assert.ok(!JSON.stringify(storage.get()).includes(proofImage));
+});
+
+test('首款排队或下载时只等待，不补传也不提前登记第二款，下载完成后继续', async () => {
+  for (const first of ['QUEUED', 'DOWNLOADING']) {
+    const {desk, rows, input, writes} = await setup({first});
+    const report = await desk.orderReview(input);
+    assert.deepEqual(report.done, [ids[0]]);
+    assert.ok(report.waiting?.length);
+    const paused = await submit(desk, input, report.ticket, {ack:true});
+    assert.equal(paused.complete, false);
+    assert.ok(paused.waiting?.length);
+    assert.ok(paused.ticket);
+    assert.deepEqual(writes, []);
+    complete(rows[0]);
+    const result = await submit(desk, input, paused.ticket, {ack:true});
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.done, ids.slice(0, 2));
+    assert.equal(writes.length, 1);
+    checkUpload(writes[0], 1);
+  }
+});
+
+test('没有已登记项时从第一款开始，未完成前继续调用只查进度，消费过的票据不能重放', async () => {
+  const {desk, input, writes, rows} = await setup({first:'WAIT_BUY'});
+  const report = await desk.orderReview(input);
+  assert.deepEqual(report.done, []);
+  const result = await submit(desk, input, report.ticket);
+  assert.deepEqual(result.done, [ids[0]]);
+  assert.ok(result.ticket && result.ticket !== report.ticket);
+  checkUpload(writes[0], 0);
+  await refused(submit(desk, input, report.ticket));
+  const blocked = await submit(desk, input, result.ticket);
+  assert.ok(blocked.waiting?.length);
+  assert.equal(writes.length, 1);
+  complete(rows[0]);
+  await refused(submit(desk, input, result.ticket));
+  assert.equal(writes.length, 1);
+  const resumed = await submit(desk, input, blocked.ticket);
+  assert.deepEqual(resumed.done, ids.slice(0, 2));
+  assert.equal(writes.length, 2);
+  checkUpload(writes[1], 1);
+});
+
+test('任一图账号不符、明细指向其他游戏或选入另一账号的游戏时，不签发订单票据', async () => {
+  for (const changeText of [
+    (t, username, other) => { t.detail = t.detail.replace(username, other.username); },
+    (t, username, other) => { t.proof = t.proof.replace(username, other.username); },
+    (t, username, other) => { t.detail = t.detail.replace('Second Game', other.games[1].name_zh); },
+    (t, username, other) => { t.detail += `\nAppID ${other.games[1].appid}`; },
+  ]) {
+    const {desk, input, writes} = await setup({changeText});
+    await refused(desk.orderReview(input));
+    assert.deepEqual(writes, []);
+  }
+  const {desk, input, writes} = await setup();
+  const foreign = (await desk.state()).accounts.find(a => a.id !== input.account).games[0];
+  const items = input.items.with(1, {...input.items[1], appid:foreign.appid, version:foreign.version, mode:foreign.mode});
+  await refused(desk.orderReview({...input, items}));
+  await refused(desk.orderReview({...input, items:input.items.with(1, input.items[0])}));
+  assert.deepEqual(writes, []);
+});
+
+test('明细图和购买确认图不能反放、缺失、重复或多传', async () => {
+  const {desk, input, writes} = await setup();
+  for (const images of [[], [detailImage], [proofImage], [proofImage, detailImage],
+    [detailImage, detailImage], [proofImage, proofImage], [...input.images, proofImage]]) {
+    await refused(desk.orderReview({...input, images}));
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('分项合计必须严格等于订单总额，拒绝精度溢出、零值及负数', async () => {
+  const {desk, input, writes} = await setup();
+  for (const total of ['191.01', '190.99', '191.000', '', '1.91e2']) {
+    await refused(desk.orderReview({...input, total}));
+  }
+  for (const amount of ['25.001', '0', '-1', '', '2.5e1']) {
+    const items = input.items.with(1, {...input.items[1], amount});
+    await refused(desk.orderReview({...input, items}));
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('实付较标价少一分，允许手动改分项，明确确认后第二款只按 24.99 元写入', async () => {
+  const {desk, input, writes} = await setup({amounts:prices.with(1, 2499)});
+  const report = await desk.orderReview(input);
+  assert.equal(report.total, 19099);
+  assert.equal(report.items[1].amount, 2499);
+  assert.ok(report.warnings.length > 0);
+  await refused(submit(desk, input, report.ticket));
+  assert.deepEqual(writes, []);
+  const checked = await desk.orderReview(input);
+  const result = await submit(desk, input, checked.ticket, {ack:true});
+  assert.equal(result.ok, true);
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1, 2499);
+});
+
+test('核对后篡改账号、版本、分款、顺序、截图或省略确认，整笔不写入', async () => {
+  const {desk, input, writes} = await setup();
+  const [a, b, c, ...rest] = input.items;
+  for (const patch of [
+    {account:'Account_002'}, {username:'other'}, {browser:'chrome'}, {revision:0}, {confirm:false},
+    {items:[a, {...b, version:'changed'}, c, ...rest]}, {items:[a, c, b, ...rest]},
+    {items:[a, {...b, amount:'24.99'}, {...c, amount:'30.01'}, ...rest]},
+    {images:[proofImage, detailImage]}, {images:[detailImage, detailImage]},
+  ]) {
+    const {ticket} = await desk.orderReview(input);
+    await refused(submit(desk, input, ticket, {...patch, ack:true}));
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('已成功一款后篡改后续分项，也不能沿用续办票据继续写入', async () => {
+  const {desk, input, rows, writes} = await setup();
+  const report = await desk.orderReview(input);
+  const first = await submit(desk, input, report.ticket);
+  complete(rows[1]);
+  const items = input.items.map((item, i) => ({...item, amount:i === 2 ? '29.99' : i === 3 ? '34.01' : item.amount}));
+  await refused(submit(desk, {...input, items}, first.ticket, {ack:true}));
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1);
+});
+
+test('平台回执不明时不自动重发，重启后仍保留待核实记录并阻止重复提交', async () => {
+  const {desk, input, storage, restart, platform, writes} = await setup();
+  platform.post = async (path, body) => {
+    writes.push(structuredClone({path, body}));
+    throw new Error('模拟平台断线');
+  };
+  const report = await desk.orderReview(input);
+  const attempt = submit(desk, input, report.ticket);
+  // 接口可以用失败结果或待核实异常结束，但都不能继续写入下一款。
+  const result = await attempt.catch(error => { assert.equal(error.code, 'pending'); return null; });
+  if (result) assert.equal(result.ok, false);
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1);
+  assert.equal(storage.get().journal.find(entry => entry.appid === ids[1])?.state, 'pending');
+  await refused(submit(desk, input, report.ticket));
+  await refused(restart().orderReview(input));
+  assert.equal(writes.length, 1);
+});
+
+// 模拟关闭窗口再回来核对。清单版本取自平台最新快照，原订单金额和两张图保持不变。
+async function freshOrder(desk, input) {
+  const state = await desk.state(true);
+  const owner = state.accounts.find(a => a.id === input.account);
+  const items = input.items.map(item => {
+    const {version, mode} = owner.games.find(g => g.appid === item.appid);
+    return {...item, version, mode};
+  });
+  return {...input, items};
+}
+
+test('明细分价一涨一降但总额 191 元不变，按标价回显和登记，不要求额外确认', async () => {
+  const {orderPrices} = await import('../public/order-check.js');
+  const {desk, input, writes} = await setup({changeText:t => {
+    t.detail = t.detail.replace('25.00', '25.50').replace('30.00', '29.50');
+  }});
+  const games = (await desk.state()).accounts.find(a => a.id === input.account).games;
+  const [detail, proof] = await Promise.all(input.images.map(image => desk.scan({image})));
+  assert.deepEqual(detail.lines.map(({amount}) => amount), prices.with(1, 2550).with(2, 2950));
+  const display = orderPrices(games, detail, proof);
+  assert.equal(display.total, 19100);
+  assert.deepEqual(display.prices, prices);
+  const report = await desk.orderReview(input);
+  assert.deepEqual(report.warnings, []);
+  assert.deepEqual(report.items.map(item => item.amount), prices);
+  const result = await submit(desk, input, report.ticket);
+  assert.equal(result.ok, true);
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1);
+});
+
+test('已入队、下载中或已完成的首款缺图时只追加购买确认，不重排队、不改原实付和登记时间', async () => {
+  for (const first of ['QUEUED', 'DOWNLOADING', 'COMPLETED']) {
+    const {desk, input, rows, writes} = await setup({first});
+    const [row] = rows, bought = row.purchased_at;
+    Object.assign(row, {payment_proof_url:'', payment_proofs_json:'[]', proof_uploaded_at:''});
+    const request = await freshOrder(desk, input);
+    const report = await desk.orderReview(request);
+    assert.ok(!report.done.includes(row.appid));
+    assert.deepEqual(report.ready, [row.appid]);
+    const result = await submit(desk, request, report.ticket);
+    assert.deepEqual(result.done, [row.appid]);
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].body, {appid:row.appid, actual_paid_amount:22, images_b64:[proofImage],
+      also_enqueue:false, replace:false});
+    assert.equal(row.status, first);
+    assert.equal(row.purchased_at, bought);
+    assert.equal(row.actual_paid_amount, 22);
+    assert.equal(JSON.parse(row.payment_proofs_json).length, 1);
+  }
+});
+
+test('平台已入队但写后回读断开时先保留待核实记录，重启查到成功后只续办下一款', async () => {
+  const {desk, input, platform, rows, writes, restart, storage} = await setup();
+  const report = await desk.orderReview(input);
+  const read = platform.read;
+  platform.read = async () => {
+    if (writes.length) throw new Error('模拟平台接收成功后回读失败');
+    return read();
+  };
+  await assert.rejects(submit(desk, input, report.ticket), {code:'pending'});
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1);
+  assert.equal(rows[1].status, 'QUEUED');
+  assert.equal(storage.get().journal[0].state, 'pending');
+  platform.read = read;
+  const continued = restart(), request = await freshOrder(continued, input);
+  assert.equal(storage.get().journal[0].state, 'confirmed');
+  const checked = await continued.orderReview(request);
+  assert.deepEqual(checked.done, ids.slice(0, 2));
+  assert.ok(checked.waiting);
+  assert.equal(writes.length, 1);
+  complete(rows[1]);
+  const result = await submit(continued, request, checked.ticket);
+  assert.deepEqual(result.done, ids.slice(0, 3));
+  assert.equal(writes.length, 2);
+  checkUpload(writes[1], 2);
+});
+
+test('平台已收到凭证但回读金额少一分，或已入队但未收到凭证，均保持待核实且不继续下一款', async () => {
+  for (const patch of [{actual_paid_amount:24.99}, {payment_proof_url:'', payment_proofs_json:'[]'}]) {
+    const {desk, input, platform, rows, storage, writes, restart} = await setup();
+    const original = platform.post;
+    platform.post = async (...args) => {
+      const r = await original(...args);
+      Object.assign(rows[1], patch);
+      return r;
+    };
+    const report = await desk.orderReview(input);
+    await assert.rejects(submit(desk, input, report.ticket), {code:'pending'});
+    const restarted = restart();
+    const updated = await freshOrder(restarted, input);
+    await refused(restarted.orderReview(updated));
+    assert.equal(storage.get().journal[0].state, 'pending');
+    assert.equal(writes.length, 1);
+    checkUpload(writes[0], 1);
+  }
+});
+
+test('续办时已成功项的金额或凭证被改，或后续项换了账号，均停止写入', async () => {
+  for (const mutate of [
+    rows => { rows[1].actual_paid_amount = 25.01; },
+    rows => { rows[1].payment_proofs_json = '[{"url":"https://proof.example.invalid/changed.png"}]'; },
+    rows => { rows[2].account_id = 'Account_002'; },
+    rows => { rows[4].live_price += 0.01; },
+  ]) {
+    const {desk, input, rows, writes} = await setup();
+    const {ticket} = await desk.orderReview(input);
+    const sent = await submit(desk, input, ticket);
+    complete(rows[1]);
+    mutate(rows);
+    await refused(submit(desk, input, sent.ticket, {ack:true}));
+    assert.equal(writes.length, 1);
+    checkUpload(writes[0], 1);
+  }
+});
+
+test('购买确认缺少有效账号、明确合计或订单完成标记时，即使明细准确也禁止登记', async () => {
+  for (const changeText of [
+    (t, username) => { t.proof = t.proof.replace(username, ''); },
+    t => { t.proof = t.proof.replace('合计 ¥191.00', ''); },
+    t => { t.proof += '\n合计 ¥190.99'; },
+    t => { t.proof = t.proof.replace('合计 ¥191.00', '合计 ¥190.99'); },
+    (t, username) => { t.proof = `检查并购买\nSteam 账户：${username}\n合计 ¥191.00`; },
+    (t, username, other) => { t.proof += `\n帐户名称：${other.username}`; },
+  ]) {
+    const {desk, input, writes} = await setup({changeText});
+    await refused(desk.orderReview(input));
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('明细合计与购买确认相差一分时不能静默登记，即使付款确认和平台标价一致', async () => {
+  const {desk, input, writes} = await setup({changeText:t => {
+    t.detail = t.detail.replace('合计 ¥191.00', '合计 ¥191.01');
+  }});
+  const report = await desk.orderReview(input);
+  assert.ok(report.warnings.length);
+  await refused(submit(desk, input, report.ticket));
+  assert.deepEqual(writes, []);
+});
+
+test('确认图或明细图在其他账号已有登记记录时整单停止，即使 OCR 文本仍匹配当前用户', async () => {
+  for (const image of [detailImage, proofImage]) {
+    const {desk, storage, input, platform, writes} = await setup();
+    const {digest} = await desk.scan({image});
+    const other = platform.data.accounts[1];
+    storage.save({journal:[{id:'other', state:'confirmed', account:other.account_id, username:other.username,
+      appid:other.games[0].appid, images:[digest]}]});
+    await refused(desk.orderReview(input));
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('同一订单在两个窗口分别核对，先写入的一款不会被另一张旧票据重复提交', async () => {
+  const {desk, input, writes} = await setup();
+  const first = await desk.orderReview(input), second = await desk.orderReview(input);
+  const sent = await submit(desk, input, first.ticket);
+  assert.equal(sent.ok, true);
+  await refused(submit(desk, input, second.ticket));
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 1);
+});
+
+test('确认图总额等于原标价之和时，不能挪动两款的金额后提交', async () => {
+  const {desk,input,writes}=await setup();
+  const items=input.items.map((it,i)=>({...it,amount:i===1?'25.01':i===2?'29.99':it.amount}));
+  await refused(desk.orderReview({...input,items}));
+  assert.deepEqual(writes,[]);
+});
+
+test('双图草稿按账号清单顺序匹配，金额相符时只回显原标价，确认框只有第二张图',async()=>{
+  const {newOrder,reprice,orderStatus,orderPanel,confirmationView,pricingMessage}=await import('../public/order-view.js');
+  const {matchedGames}=await import('../public/order-check.js');
+  const {desk,input,writes}=await setup({changeText:t=>{
+    t.detail=t.detail.replace('25.00','25.25').replace('30.00','29.75').split('\n').reverse().join('\n');
+  }});
+  const data=await desk.state(),a=data.accounts[0],d=newOrder();
+  d.photos=await Promise.all(input.images.map(async image=>({data:image,scan:await desk.scan({image})})));
+  const b={browser:'safari',games:matchedGames(a,d.photos[0].scan),order:d,revision:data.revision};
+  reprice(b);
+  assert.deepEqual(b.games.map(g=>g.appid),ids);
+  assert.deepEqual(d.parts,prices.map(money));
+  assert.equal(d.amount,'191.00');assert.equal(d.fixedPrices,true);
+  const status=orderStatus(data,a,b);
+  assert.equal(status.canReview,true);assert.equal(status.count,5);
+  assert.equal(pricingMessage(d,b.games,status),'');
+  const panel=orderPanel(data,a,b,status);
+  assert.match(panel,/已选 6 款/);assert.match(panel,/核对并登记 5 款/);
+  assert.doesNotMatch(panel,/alert warn|alert danger|delta good/);
+  const view=confirmationView(data,a,b.browser,d,await desk.orderReview(input));
+  assert.ok(!view.includes(detailImage));assert.ok(view.includes(proofImage));assert.ok(!view.includes('id="ack"'));
+  assert.deepEqual(writes,[]);
+});
+
+test('订单明细错号、放反、少图都不能提交，结算少一分自动匹配分项并显示差额',async()=>{
+  const {newOrder,reprice,orderStatus,pricingMessage}=await import('../public/order-view.js');
+  const {desk,input,writes}=await setup({amounts:prices.with(1,2499)});
+  const data=await desk.state(),a=data.accounts[0],d=newOrder();
+  const b={browser:'safari',games:a.games,order:d,revision:data.revision};
+  const [first,last]=await Promise.all(input.images.map(async image=>({data:image,scan:await desk.scan({image})})));
+  for(const invalid of [[first,null],[null,last],[last,first],[first,first],[first,{...last,scan:{...last.scan,usernames:['outside']}}]]){
+    d.photos=invalid;reprice(b);assert.equal(orderStatus(data,a,b).canReview,false);
+  }
+  d.photos=[first,last];reprice(b);assert.equal(d.parts[1],'24.99');
+  const status=orderStatus(data,a,b);assert.equal(status.canReview,true);
+  assert.match(pricingMessage(d,b.games,status),/少 ¥0\.01/);
+  assert.deepEqual(writes,[]);
+});

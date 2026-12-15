@@ -1,0 +1,6 @@
+{
+  "owner": "示例采购人",
+  "safari": { "id": "Account_001", "username": "deskuser4100" },
+  "chrome": { "id": "Account_002", "username": "deskuser4200" },
+  "ego": { "id": "Account_003", "username": "deskuser41100" }
+}
