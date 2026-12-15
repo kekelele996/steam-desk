@@ -42,20 +42,39 @@ function waiting(result, message) {
   assert.deepEqual(result.ready, []);
 }
 
-test('六款合计 191 元可整单核对，回读每款队列状态后按顺序继续，不重发已登记项', () => {
+test('已付款六款合计 191 元，回读已登记即按顺序继续，不等待下载完成', () => {
   const { a, register, step, ids, snapshot } = order();
   assert.equal(snapshot().entries.reduce((sum,e) => sum + e.amount, 0), 19100);
   for (const [i, id] of ids.entries()) {
     assert.deepEqual(step(), expected(ids.slice(0, i), [id]));
     register(i, 'QUEUED');
-    const queued = step();
-    assert.deepEqual(queued.done, ids.slice(0, i + 1));
-    if (i + 1 < ids.length) waiting(queued, /排队|在途/);
+    const next = expected(ids.slice(0, i + 1), ids.slice(i + 1, i + 2));
+    assert.deepEqual(step(), next);
     a.games[i].status = 'DOWNLOADING';
-    assert.deepEqual(step(), queued);
-    a.games[i].status = 'COMPLETED';
+    assert.deepEqual(step(), next);
   }
   assert.deepEqual(step(), expected(ids));
+});
+
+test('第 6 款标价 20.40 元实付 68 元仍排队，第 14 至 20 款已付 228.99 元可逐款登记', () => {
+  const prices = [...Array(13).fill(10), 22, 30, 30, 32, 36, 39, 39.99];
+  prices[5] = 20.40;
+  const { register, snapshot, step, ids } = order(prices);
+  for (let i = 0; i < 13; i++) register(i, 'COMPLETED');
+  register(5, 'QUEUED', true, 68);
+  const selected = [13, 14, 15, 16, 17, 18, 19];
+  const { account, entries } = snapshot(selected);
+  assert.equal(account.games[5].price, 2040);
+  assert.equal(account.games[5].paid, 6800);
+  assert.equal(entries.reduce((sum, e) => sum + e.amount, 0), 22899);
+  const done = [];
+  for (const i of selected) {
+    assert.deepEqual(step(selected), expected(done, [ids[i]]));
+    register(i, i % 2 ? 'QUEUED' : 'DOWNLOADING');
+    done.push(ids[i]);
+  }
+  assert.deepEqual(step(selected), expected(done));
+  assert.equal(snapshot(selected).account.games[5].status, 'QUEUED');
 });
 
 test('首款及批内其他已完成、正常跳过的款项有凭证且实付相符，直接跳过', () => {
@@ -74,32 +93,32 @@ test('优先逐个补图，已在途和已完成的无凭证项允许无旧金�
   register(1, 'DOWNLOADING');
   assert.deepEqual(step(), expected([ids[1]], [ids[3]]));
   register(3, 'COMPLETED');
-  waiting(step(), /排队或下载/);
+  assert.deepEqual(step(), expected([ids[1], ids[3]], [ids[0]]));
   register(1, 'COMPLETED');
   assert.deepEqual(step(), expected([ids[1], ids[3]], [ids[0]]));
 });
 
-test('仅允许一个相邻在途小额项，参考价和实付都不得超过 20 元，不会再加第三款', () => {
+test('已付款登记不受相邻小额合买限制，参考价或实付超过 20 元、两款在途均可继续', () => {
   const { a, register, step, ids, snapshot } = order([20, 20, 12, 5]);
   assert.deepEqual(step(), expected([], [ids[0]]));
   register(0, 'DOWNLOADING');
   assert.deepEqual(step(), expected([ids[0]], [ids[1]]));
   for (const i of [0, 1]) {
     a.games[i].live_price = 20.01;
-    waiting(step(), /20 元/);
+    assert.deepEqual(step(), expected([ids[0]], [ids[1]]));
     a.games[i].live_price = 20;
     const { account, entries } = snapshot();
     entries[i].amount = 2001;
     if (i === 0) account.games[0].paid = 2001;
-    waiting(orderStep(account, entries), /20 元/);
+    assert.deepEqual(orderStep(account, entries), expected([ids[0]], [ids[1]]));
   }
   register(1, 'QUEUED');
-  waiting(step(), /20 元/);
+  assert.deepEqual(step(), expected(ids.slice(0, 2), [ids[2]]));
   register(0, 'COMPLETED');
   assert.deepEqual(step(), expected(ids.slice(0, 2), [ids[2]]));
 });
 
-test('先处理清单外的前置项，非相邻小额不得同时在途，免费排队不占付费额度', () => {
+test('保留清单前置项检查，非相邻或免费游戏已排队都不拦截后续已付款登记', () => {
   const { a, register, step, ids } = order([10, 15, 12, 5]);
   const selected = [2, 3];
   waiting(step(selected), /先处理.*测试款 1/);
@@ -107,29 +126,29 @@ test('先处理清单外的前置项，非相邻小额不得同时在途，免�
   waiting(step(selected), /先处理.*测试款 1/);
   register(0, 'QUEUED');
   register(1, 'COMPLETED');
-  waiting(step(selected), /连续两款/);
+  assert.deepEqual(step(selected), expected([], [ids[2]]));
   Object.assign(a.games[0], { live_price: 0, actual_paid_amount: null, payment_proof_url: '' });
   assert.deepEqual(step(selected), expected([], [ids[2]]));
 });
 
-test('上限针对在途金额，80 元允许，超一分暂停，已付款整单合计不受限制', () => {
+test('已付款登记不按在途金额或单款参考价、实付超过 80 元暂停', () => {
   const { a, register, step, ids } = order([60, 20.01, 80, 80.01]);
   register(0, 'QUEUED');
-  waiting(step(), /80 元/);
+  assert.deepEqual(step(), expected([ids[0]], [ids[1]]));
   register(0, 'COMPLETED');
   register(1, 'COMPLETED');
   assert.deepEqual(step(), expected(ids.slice(0, 2), [ids[2]]));
   register(2, 'COMPLETED');
-  waiting(step(), /单款超过 80/);
+  assert.deepEqual(step(), expected(ids.slice(0, 3), [ids[3]]));
   a.games[3].live_price = 32;
-  waiting(step(), /单款超过 80/);
+  assert.deepEqual(step(), expected(ids.slice(0, 3), [ids[3]]));
 });
 
-test('其他币种在途时仅暂停本号新入队，同单补图和另一账号均不受影响', () => {
+test('其他币种在途不影响本单人民币登记，补图仍优先，另一账号独立处理', () => {
   const { a, register, step, ids } = order([10, 15, 18]);
   register(0, 'DOWNLOADING');
   a.games[0].currency = 'HKD';
-  waiting(step([1, 2]), /币种/);
+  assert.deepEqual(step([1, 2]), expected([], [ids[1]]));
   register(2, 'QUEUED', false);
   assert.deepEqual(step([1, 2]), expected([], [ids[2]]));
   const other = order([22, 42]);

@@ -1,6 +1,6 @@
 {
   "name":"steam-desk",
-  "version":"1.2.0",
+  "version":"1.2.1",
   "private":true,
   "type":"module",
   "scripts":{"start":"node server.mjs","test":"node --test test/*.test.mjs"},

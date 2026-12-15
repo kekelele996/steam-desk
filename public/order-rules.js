@@ -1,5 +1,4 @@
-const inFlight = new Set(['QUEUED', 'DOWNLOADING']);
-const registered = new Set([...inFlight, 'COMPLETED', 'SKIPPED_IL2CPP', 'SKIPPED_NON_UNITY']);
+const registered = new Set(['QUEUED', 'DOWNLOADING', 'COMPLETED', 'SKIPPED_IL2CPP', 'SKIPPED_NON_UNITY']);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const title = g => typeof g.name === 'string' && g.name ? `《${g.name}》` : `AppID ${g.appid}`;
 
@@ -43,35 +42,19 @@ export function orderStep(account, entries) {
         result.done.push(g.appid);
       } else missingProof ??= g;
     } else if (g.status === 'WAIT_BUY' && g.mode === 'paid' && !g.purchasedAt && !g.proofs && g.paid === null) {
-      firstPurchase ??= { game: g, amount };
+      firstPurchase ??= g;
     } else {
       return block(`${title(g)}已有购买痕迹或状态异常，请在原平台核实后再处理。`);
     }
   }
 
-  // 整单核对通过才允许任何写入。补图不增加在途金额，也不会再次入队。
+  // 已付款的双图登记以凭证和实付回读为准。购前的金额和下载进度提醒不参与登记。
   if (missingProof) return send(missingProof);
   if (!firstPurchase) return result;
   if (!account.ready) return block('账号尚未就绪，请先在原平台核对绑定。');
-  const { game, amount } = firstPurchase;
   const next = account.games.find(g => g.status === 'WAIT_BUY' || g.status === 'NEED_BUY_FIX');
-  if (!next || next.appid !== game.appid) {
-    return wait(next ? `请先处理清单中排在前面的${title(next)}，再继续登记${title(game)}。` : '待购顺序已变化，请先同步清单。');
+  if (!next || next.appid !== firstPurchase.appid) {
+    return wait(next ? `请先处理清单中排在前面的${title(next)}，再继续登记${title(firstPurchase)}。` : '待购顺序已变化，请先同步清单。');
   }
-  const active = account.games.filter(g => inFlight.has(g.status) && (g.price !== 0 || (g.paid !== null && g.paid !== 0)));
-  if (active.some(g => g.disabled || g.currency !== 'CNY' || !positive(g.price) || !positive(g.step) ||
-    (g.paid !== null && g.paid !== 0 && !positive(g.paid)))) {
-    return wait('账号有其他币种或价格不明的游戏正在排队或下载，请等待处理完成。');
-  }
-  // 约束的是本账号尚未完成的项目及本次要入队的一款，不是已付款整单总额。
-  const exposure = Math.max(amount, game.price);
-  const outstanding = active.reduce((sum, g) => sum + Math.max(g.price, g.paid ?? 0), 0);
-  if (outstanding + exposure > 8000) {
-    return wait(exposure > 8000 ? `${title(game)}单款超过 80 元在途上限，请联系平台核实处理方式。` :
-      `登记${title(game)}后在途金额将超过 80 元，请等待当前游戏处理完成。`);
-  }
-  if (active.length && !(active.length === 1 && active[0].step + 1 === game.step && outstanding <= 2000 && exposure <= 2000)) {
-    return wait(`${title(active[0])}仍在排队或下载。仅连续两款且每款不超过 20 元可同时在途，请等待处理完成。`);
-  }
-  return send(game);
+  return send(firstPurchase);
 }

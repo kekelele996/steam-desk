@@ -511,7 +511,7 @@ async function reviewImport(){
   const d=order(),b=basket(),a=account();
   if(!d||d.run||!online||!orderStatus(data,a,b).canReview)return;
   const ref=selectionRef();
-  const input={...ref,items:ref.items.map((it,i)=>{
+  const input={...ref,clientSteps:true,items:ref.items.map((it,i)=>{
     const g=a.games.find(g=>g.appid===it.appid);
     return {...it,mode:g.mode,version:g.version,amount:d.parts[i]};
   }),total:d.amount,images:d.photos.map(p=>p.data)};

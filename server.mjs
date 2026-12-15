@@ -71,7 +71,11 @@ export function makeServer({desk,art=cover,localTest=false}) {
       }
       if (req.method==='POST' && routes.includes(path)) {
         check(req.headers.origin===`http://${local}` && req.headers['x-steam-desk']==='local','请在游戏采购台内完成操作。',403);
+        const started=Date.now();
         const input=await body(req);
+        // 1.2.0 的页面会在本机判断在途金额，第二次请求发不出来。保留旧页两张图，重新核对后兼容续办。
+        if(path==='/api/orderReview')return send(200,await desk.orderReview(input,{legacyPage:input.clientSteps===undefined}));
+        if(path==='/api/orderSubmit')return send(200,await desk.orderSubmit(input,()=>!res.destroyed && Date.now()-started<68000));
         const output=await desk[path.slice(5)](input);
         return send(200,output);
       }

@@ -29,7 +29,7 @@ export function selectionSummary(games) {
 export function purchaseRule(a,games){
   const hint=orderHint(a,games);
   if(!hint && pairable(games)) return '';
-  return `${hint?alertBox(hint):''}<p class="batch-hint">仅连续两款、每款 ≤ ¥20 可合买，单号未完成金额 ≤ ¥80。</p>`;
+  return `${hint?alertBox(hint):''}<p class="batch-hint">购前提醒仅适用于新购买。已付款的订单可用两张截图直接登记。</p>`;
 }
 export function batchList(games, amounts) {
   return games.map((g,i)=>`<div class="pair-item">${artwork(g,false)}<span><strong>${esc(g.name)}</strong><small>第 ${pad(g.step)} 款 · AppID ${esc(g.appid)}</small></span><b>${amounts?cash(amounts[i]):price(g)}</b></div>`).join('');

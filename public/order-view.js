@@ -74,7 +74,7 @@ export function orderPanel(data,a,b,s){
     footer=`<p class="order-progress">${icon('checkCircle')} ${chosen} 款均已登记，不会重复提交。</p><button class="primary full" data-act="finish-order">返回待购清单</button>`;
   }else if(d.run){
     footer=`<div class="order-progress">${icon('clock',16)}<span>已登记 ${done} / ${chosen} 款</span><button class="quiet" data-act="pause-order">暂停登记</button></div>
-      <p class="hint">${esc(step.waiting||'正在逐款核实平台回执…')} 保持当前账号页面打开，符合条件后自动继续。</p>`;
+      <p class="hint">${esc(step.waiting||'正在核对平台回执，确认后立即登记下一款。')} 请保持当前账号的多选页在前台。</p>`;
   }else{
     footer=`${s.canRematch?`<button class="secondary-btn full" data-act="rematch">按明细改选 ${s.matched.length} 款游戏</button>`:''}
       ${d.photos.every(p=>p?.scan)&&(s.detail?.confirmation||proof?.checkout)?'<button class="secondary-btn full" data-act="swap-order">交换两张图</button>':''}
@@ -100,7 +100,7 @@ export function confirmationView(data,a,b,d,report){
   return `${identity(a,b)}${reminder(data,b,false)}<div class="verify-list">${rows}</div>
     <dl><div><dt>订单实付总额</dt><dd class="large-money">${cash(report.total)}</dd></div></dl>
     <h3>共用凭证 · 仅上传第 2 张</h3><div class="proof-check"><img src="${d.photos[1].data}" alt="购买确认凭证"></div>
-    <p class="hint">确认后按顺序逐款登记，等待上一款处理完成时会自动暂停。保留当前账号页面即可继续，也可随时暂停。${data.localTest?'仅演示，不会写入原平台。':'不会发起付款。'}</p>
+    <p class="hint">按清单逐款登记，收到平台回执后立即继续，无需等待下载。请保持当前页在前台，可随时暂停。${data.localTest?'仅演示，不会写入原平台。':'不会发起付款。'}</p>
     ${report.waiting?`<p class="hint">${esc(report.waiting)}</p>`:''}${report.warnings.map(m=>alertBox(m)).join('')}
     ${report.warnings.length?'<label class="agree"><input type="checkbox" id="ack">我已核实以上差异和订单归属</label>':''}`;
 }
