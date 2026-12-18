@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createDesk, repository } from '../lib/desk.mjs';
 import { normalize, sanitizeOwners, sanitizePlatformAccounts } from '../lib/platform.mjs';
 import { makeServer } from '../server.mjs';
+import { accountDisplayGroups } from '../public/ui.js';
 
 const slots = ['safari', 'chrome', 'ego'];
 const sensitive = /MOCK-PASSWORD|MOCK-EMAIL|MOCK-MAILPASS|MOCK-TOKEN|proof\.example\.invalid|payment_proof_url|payment_proofs_json|"password"|"init_email"|"token"/;
@@ -352,7 +353,7 @@ test('多采购人配置独立持久化，切回后保留采购位、账号、Pr
   assert.deepEqual(reloaded.ownerConfigs['其他采购人'].egoProfiles, configs['其他采购人'].profiles);
 });
 
-test('清空一位采购人的全部采购位不影响其他人，切换后空分组保留原顺序', async t => {
+test('清空采购位后首页隐藏该分组，设置保留原顺序和其他人的配置', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'steam-desk-empty-group-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(join(directory, 'desk.json'), JSON.stringify({ bindings: firstSelection, revision: 1, journal: [] }));
@@ -366,6 +367,7 @@ test('清空一位采购人的全部采购位不影响其他人，切换后空�
   assert.deepEqual(empty.ownerGroups.map(group => group.active), [true, false]);
   assert.deepEqual(empty.ownerGroups[0].accounts, []);
   assert.deepEqual(empty.ownerGroups[1].accounts.map(a => a.id), Object.values(secondSelection));
+  assert.deepEqual(accountDisplayGroups(empty).map(group => group.owner), ['其他采购人']);
 
   const restarted = makeDesk(platform, directory);
   restarted.bindings({ revision: empty.revision, owner: '其他采购人' });
@@ -373,9 +375,18 @@ test('清空一位采购人的全部采购位不影响其他人，切换后空�
   assert.deepEqual(switched.ownerGroups.map(group => group.owner), ['示例采购人', '其他采购人']);
   assert.deepEqual(switched.ownerGroups.map(group => group.active), [false, true]);
   assert.equal(switched.ownerGroups[0].configuredCount, 0);
+  assert.deepEqual(accountDisplayGroups(switched).map(group => group.owner), ['其他采购人']);
   assert.deepEqual(switched.bindings, secondSelection);
   assert.equal(switched.egoProfiles.safari, 'Profile 4');
   assert.deepEqual(platform.calls, [['read', '其他采购人'], ['read', '其他采购人']]);
+
+  restarted.bindings({ revision: switched.revision, positions: [], bindings: {} });
+  const allEmpty = await restarted.state(true);
+  assert.deepEqual(accountDisplayGroups(allEmpty), []);
+  assert.deepEqual(Object.keys(allEmpty.ownerConfigs), ['示例采购人', '其他采购人']);
+  restarted.bindings({ revision: allEmpty.revision, owner: '示例采购人', bindings: firstSelection });
+  const restored = await restarted.state(true);
+  assert.deepEqual(accountDisplayGroups(restored).map(group => group.owner), ['示例采购人']);
 });
 
 test('待核实记录按账号隔离，同一 AppID 在其他账号下不会误拦截', async () => {
@@ -519,6 +530,7 @@ test('主页状态同时返回所有已保存采购人的脱敏账号摘要，�
   assert.equal(degraded.ownerGroups[1].owner, '其他采购人');
   assert.match(degraded.ownerGroups[1].error, /暂时无法读取/);
   assert.deepEqual(degraded.ownerGroups[1].accounts, []);
+  assert.deepEqual(accountDisplayGroups(degraded), degraded.ownerGroups);
 });
 
 test('本机接口读取脱敏人员与账号目录，保存绑定后返回新采购人的三个账号和游戏', async t => {

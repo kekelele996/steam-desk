@@ -40,6 +40,13 @@ export const positionList=data=>{
   const bindings=data?.bindings&&typeof data.bindings==='object'&&!Array.isArray(data.bindings)?data.bindings:{};
   return Object.keys(bindings).map((id,index)=>({id,name:legacyPositionNames[id]||`采购位 ${index+1}`}));
 };
+export function accountDisplayGroups(data){
+  const groups=Array.isArray(data.ownerGroups)&&data.ownerGroups.length?data.ownerGroups:[{
+    owner:data.owner,active:true,positions:positionList(data),bindings:data.bindings,accounts:data.accounts,
+  }];
+  // 清空的分组只留在设置里。读取失败的分组仍需显示错误提示。
+  return groups.filter(group=>group.accounts?.length||group.error);
+}
 export const positionName=(data,id,fallback='')=>{
   if(!id)return fallback;
   return positionList(data).find(item=>item.id===id)?.name||legacyPositionNames[id]||fallback||id;

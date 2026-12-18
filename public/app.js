@@ -1,4 +1,4 @@
-import {icon,esc,positionList,positionName,browserArt,cash,price,suffix,artwork,stateName,group,needsProof,alertBox,deltaText,priceDelta,costSummary,scanActions} from './ui.js';
+import {icon,esc,positionList,positionName,accountDisplayGroups,browserArt,cash,price,suffix,artwork,stateName,group,needsProof,alertBox,deltaText,priceDelta,costSummary,scanActions} from './ui.js';
 import {MAX_ITEMS,available,quickBlock,splitCheck,convert} from './purchase.js';
 import {reminder,noteEditor,quickPreview,identity,batchList,batchPanel,purchaseRule,selectionSummary,setForms} from './batch.js';
 import {compareView,compareAmounts} from './amounts.js';
@@ -122,12 +122,9 @@ function chooseAccount(id) {
   renderAccounts();renderFilters();renderRows(true);renderComposer();
   if(staged) scrollSelected();
 }
-function accountDisplayGroups(){
-  if(Array.isArray(data?.ownerGroups)&&data.ownerGroups.length)return data.ownerGroups;
-  return [{owner:data?.owner||'',active:true,positions:positionList(data),bindings:data?.bindings||{},accounts:data?.accounts||[]}];
-}
 function renderAccounts() {
-  const box=$('#accounts'), groups=accountDisplayGroups();
+  const box=$('#accounts'), groups=accountDisplayGroups(data);
+  box.hidden=!groups.length;
   const empty=!data.accounts.length;
   $('#deskSplit').hidden=empty;
   $('.account-tools [data-act="reminders"]').hidden=empty;
@@ -162,10 +159,9 @@ function renderAccounts() {
     }).join('');
     const countText=ownerGroup.error?`已配置 ${ownerGroup.configuredCount??positions.length} 个采购位`:`${accounts.length} 个账号`;
     const badge=activeOwner?'<span class="owner-badge current">当前使用中</span>':accounts.length?'<span class="owner-badge">点击账号切换</span>':'';
-    const noPositions=`<div class="account-group-empty"><span>暂无采购位</span><button class="quiet" data-act="settings" data-owner="${esc(ownerGroup.owner)}">${icon('sliders',16)}配置采购位</button></div>`;
     return `<section class="account-group${activeOwner?' current':''}" data-owner="${esc(ownerGroup.owner)}" aria-label="${esc(ownerGroup.owner)} 的采购账号">
       <div class="account-owner-head"><div class="account-owner-title"><strong>${esc(ownerGroup.owner)}</strong>${badge}</div><span class="account-owner-count">${esc(countText)}</span></div>
-      ${ownerGroup.error?alertBox(`${ownerGroup.owner}：${ownerGroup.error}`):accounts.length?`<div class="account-grid" data-count="${accounts.length}">${cards}</div>`:noPositions}
+      ${ownerGroup.error?alertBox(`${ownerGroup.owner}：${ownerGroup.error}`):`<div class="account-grid" data-count="${accounts.length}">${cards}</div>`}
     </section>`;
   }).join(''));
 }
@@ -1258,7 +1254,7 @@ function resetSettingsDraft(){
   settingsRows();
   mapWarning();
 }
-async function settings(requestedOwner){
+async function settings(){
   settingsAccountCache.clear();
   egoProfileCatalog=[];ownerCatalog=[];ownerAccounts=[];
   const owners=[];const addOwner=owner=>{if(owner&&!owners.includes(owner))owners.push(owner);};
@@ -1266,7 +1262,7 @@ async function settings(requestedOwner){
   for(const owner of Object.keys(data.ownerConfigs||{}))addOwner(owner);
   for(const owner of settingsDrafts.keys())addOwner(owner);
   settingsTabs=owners;
-  settingsOwner=owners.includes(requestedOwner)?requestedOwner:data.owner||settingsTabs[0]||'';
+  settingsOwner=data.owner||settingsTabs[0]||'';
   const draft=ensureSettingsDraft(settingsOwner);
   settingsPositions=draft?.positions||[];
   modal('settings','Ego 设置',
@@ -1588,7 +1584,7 @@ async function action(btn){
     case 'pair-review':await reviewPair();break;
     case 'pair-commit':await submitPair();break;
     case 'result-history':closeModal();view('history');break;
-    case 'settings':await settings(btn.dataset.owner);break;
+    case 'settings':await settings();break;
     case 'settings-tab':await switchSettingsOwner(id);break;
     case 'reset-settings':resetSettingsDraft();break;
     case 'settings-refresh-accounts':await refreshSettingsAccounts();break;
