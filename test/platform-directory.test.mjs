@@ -142,6 +142,8 @@ test('旧版本地配置沿用已有三个绑定，并自动补齐采购人与�
   assert.deepEqual(loaded.selectedAccounts, ids);
   assert.deepEqual(loaded.bindings, ids);
   assert.deepEqual(loaded.egoProfiles, emptyProfiles);
+  assert.deepEqual(loaded.ownerConfigs['示例采购人'].bindings, ids);
+  assert.deepEqual(loaded.ownerConfigs['示例采购人'].egoProfiles, emptyProfiles);
   assert.equal(loaded.revision, 5);
 });
 
@@ -271,6 +273,85 @@ test('采购人、三个账号与 Profile 持久化回读，切换采购人清�
   assert.deepEqual(after.accounts.map(item => item.username), ['sample_user_931', 'sample_user_932', 'sample_user_933']);
 });
 
+test('多采购人配置独立持久化，切回后保留采购位、账号、Profile 与提醒，重启仍可恢复', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'steam-desk-owner-configs-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const desk = makeDesk(makeDirectoryPlatform(), directory);
+  const configs = {
+    示例采购人: {
+      positions: [{ id: 'buyer_a', name: '主采购位' }, { id: 'buyer_b', name: '备用采购位' }],
+      accounts: { buyer_a: 'Account_901', buyer_b: 'Account_902' },
+      profiles: { buyer_a: 'Profile 4', buyer_b: 'Profile 5' },
+    },
+    其他采购人: {
+      positions: [{ id: 'other_a', name: '其他主位' }, { id: 'other_b', name: '其他备用' }],
+      accounts: { other_a: 'Account_301', other_b: 'Account_302' },
+      profiles: { other_a: 'Profile 6', other_b: 'Profile 7' },
+    },
+  };
+  const saveOwner = (owner, revision) => desk.bindings({
+    revision, owner,
+    positions: configs[owner].positions,
+    selectedAccounts: configs[owner].accounts, bindings: configs[owner].accounts,
+    egoProfiles: configs[owner].profiles,
+  });
+
+  const first = saveOwner('示例采购人', 1);
+  const noted = desk.reminders({
+    revision: first.revision, reminderRevision: first.reminderRevision,
+    reminders: { buyer_a: '示例采购人提醒 A', buyer_b: '' },
+  });
+  assert.equal(noted.reminderRevision, first.reminderRevision + 1);
+
+  const second = saveOwner('其他采购人', first.revision);
+  assert.equal(second.owner, '其他采购人');
+  assert.equal(second.revision, first.revision + 1);
+  assert.deepEqual(second.reminders, { other_a: '', other_b: '' });
+  assert.deepEqual(second.ownerConfigs['示例采购人'].positions, configs['示例采购人'].positions);
+  assert.deepEqual(second.ownerConfigs['示例采购人'].egoProfiles, configs['示例采购人'].profiles);
+  assert.deepEqual(second.ownerConfigs['示例采购人'].reminders, { buyer_a: '示例采购人提醒 A', buyer_b: '' });
+
+  const stateB = await desk.state(true);
+  assert.equal(stateB.owner, '其他采购人');
+  assert.deepEqual(stateB.positions, configs['其他采购人'].positions);
+  assert.deepEqual(stateB.accounts.map(item => item.id), ['Account_301', 'Account_302']);
+  assert.deepEqual(stateB.egoProfiles, configs['其他采购人'].profiles);
+  assert.deepEqual(Object.keys(stateB.ownerConfigs).sort(), ['示例采购人', '其他采购人'].sort());
+  assert.doesNotMatch(JSON.stringify(stateB), sensitive);
+
+  assert.throws(() => desk.bindings({
+    revision: stateB.revision, owner: '其他采购人',
+    positions: configs['其他采购人'].positions,
+    selectedAccounts: configs['其他采购人'].accounts, bindings: configs['其他采购人'].accounts,
+    egoProfiles: { other_a: 'Profile 6', other_b: 'Profile 6' },
+  }), error => error.status === 400);
+  assert.equal(repository(directory).get().revision, stateB.revision);
+
+  const back = saveOwner('示例采购人', stateB.revision);
+  assert.equal(back.owner, '示例采购人');
+  assert.deepEqual(back.positions, configs['示例采购人'].positions);
+  assert.deepEqual(back.selectedAccounts, configs['示例采购人'].accounts);
+  assert.deepEqual(back.egoProfiles, configs['示例采购人'].profiles);
+  assert.deepEqual(back.reminders, { buyer_a: '示例采购人提醒 A', buyer_b: '' });
+
+  const persisted = await readFile(join(directory, 'desk.json'), 'utf8');
+  assert.doesNotMatch(persisted, sensitive);
+  assert.doesNotMatch(persisted, /sample_user_|MOCK-/);
+  const stored = JSON.parse(persisted);
+  assert.equal(stored.owner, '示例采购人');
+  assert.deepEqual(Object.keys(stored.ownerConfigs).sort(), ['示例采购人', '其他采购人'].sort());
+
+  const restarted = makeDesk(makeDirectoryPlatform(), directory);
+  const reloaded = await restarted.state(true);
+  assert.equal(reloaded.owner, '示例采购人');
+  assert.deepEqual(reloaded.positions, configs['示例采购人'].positions);
+  assert.deepEqual(reloaded.egoProfiles, configs['示例采购人'].profiles);
+  assert.deepEqual(reloaded.reminders, { buyer_a: '示例采购人提醒 A', buyer_b: '' });
+  assert.deepEqual(reloaded.ownerConfigs['其他采购人'].positions, configs['其他采购人'].positions);
+  assert.deepEqual(reloaded.ownerConfigs['其他采购人'].selectedAccounts, configs['其他采购人'].accounts);
+  assert.deepEqual(reloaded.ownerConfigs['其他采购人'].egoProfiles, configs['其他采购人'].profiles);
+});
+
 test('待核实记录按账号隔离，同一 AppID 在其他账号下不会误拦截', async () => {
   const platform = makeDirectoryPlatform();
   const storage = repository();
@@ -342,6 +423,64 @@ test('异步读取期间切换采购人不会返回旧人账号，会按新设�
   assert.equal(state.owner, '其他采购人');
   assert.deepEqual(state.accounts.map(item => item.id), ['Account_301', 'Account_302', 'Account_303']);
   assert.deepEqual(platform.calls.filter(([type]) => type === 'read').map(([, owner]) => owner), ['示例采购人', '其他采购人']);
+});
+
+test('主页状态同时返回所有已保存采购人的脱敏账号摘要，单个采购人读取失败不影响当前采购人', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'steam-desk-owner-groups-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const platform = makeDirectoryPlatform();
+  const desk = makeDesk(platform, directory);
+  const configs = {
+    示例采购人: {
+      positions: [{ id: 'buyer_a', name: '主采购位' }, { id: 'buyer_b', name: '备用采购位' }],
+      accounts: { buyer_a: 'Account_901', buyer_b: 'Account_902' },
+      profiles: { buyer_a: 'Profile 4', buyer_b: 'Profile 5' },
+    },
+    其他采购人: {
+      positions: [{ id: 'other_a', name: '其他主位' }, { id: 'other_b', name: '其他备用' }],
+      accounts: { other_a: 'Account_301', other_b: 'Account_302' },
+      profiles: { other_a: 'Profile 6', other_b: 'Profile 7' },
+    },
+  };
+  let revision = 1;
+  for (const owner of ['示例采购人', '其他采购人']) {
+    const result = desk.bindings({
+      revision, owner, positions: configs[owner].positions,
+      selectedAccounts: configs[owner].accounts, bindings: configs[owner].accounts,
+      egoProfiles: configs[owner].profiles,
+    });
+    revision = result.revision;
+  }
+
+  const state = await desk.state(true);
+  assert.equal(state.owner, '其他采购人');
+  assert.deepEqual(state.ownerGroups.map(item => item.owner), ['其他采购人', '示例采购人']);
+  assert.deepEqual(state.ownerGroups.map(item => item.active), [true, false]);
+  assert.deepEqual(state.ownerGroups[0].accounts.map(item => item.id), ['Account_301', 'Account_302']);
+  assert.deepEqual(state.ownerGroups[1].accounts.map(item => item.id), ['Account_901', 'Account_902']);
+  assert.deepEqual(state.ownerGroups[1].accounts.map(item => item.username), ['sample_user_901', 'sample_user_902']);
+  assert.deepEqual(state.ownerGroups[1].positions, configs['示例采购人'].positions);
+  assert.deepEqual(state.ownerGroups[1].bindings, configs['示例采购人'].accounts);
+  const account901 = state.ownerGroups[1].accounts[0];
+  assert.equal(account901.totalGames, 2);
+  assert.equal(account901.doneGames, 1);
+  assert.equal(account901.next, '1701330');
+  assert.equal(account901.nextReady, true);
+  assert.equal(account901.pending, false);
+  assert.doesNotMatch(JSON.stringify(state.ownerGroups), sensitive);
+  assert.doesNotMatch(JSON.stringify(state.ownerGroups), /"games"|sample_user_903/);
+
+  const originalRead = platform.read.bind(platform);
+  platform.read = async choice => {
+    if (choice.owner === '示例采购人') throw new Error('模拟网络失败');
+    return originalRead(choice);
+  };
+  const degraded = await desk.state(true);
+  assert.equal(degraded.owner, '其他采购人');
+  assert.deepEqual(degraded.accounts.map(item => item.id), ['Account_301', 'Account_302']);
+  assert.equal(degraded.ownerGroups[1].owner, '示例采购人');
+  assert.match(degraded.ownerGroups[1].error, /暂时无法读取/);
+  assert.deepEqual(degraded.ownerGroups[1].accounts, []);
 });
 
 test('本机接口读取脱敏人员与账号目录，保存绑定后返回新采购人的三个账号和游戏', async t => {
