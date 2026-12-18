@@ -131,3 +131,65 @@ test('Steam 结算页账号 0/o 混淆唯一归一时，六款行与最终结算
     checkout: true,
   });
 });
+
+test('Steam 旧名和独立的 VR 标识不影响七款同单配价，按实付回填折扣款', async()=>{
+  const {orderPrices}=await import('../public/order-check.js');
+  const {newOrder,reprice}=await import('../public/order-view.js');
+  const titles=['Orbit Bar: Galactic Shift','Burg Wimmel','Radiant One','Skedaddle','Evo Explores','Hidden Cats in Rome','摇摆狗狗'];
+  const items=titles.map((name,i)=>({name,appid:String(3100+i),price:[900,600,600,1100,1800,1800,2200][i],currency:'CNY',paid:null}));
+  const list=[{username:'testbuyer',games:items}];
+  const rows=[
+    [[.231,'Clumsy Runners （Skedaddle）'],[.892,'￥11.00']],
+    [[.229,'Evo Explores'],[.89,'¥18.00']],
+    [[.093,'logo'],[.231,'摇摆狗狗'],[.89,'¥22.00']],
+    [[.229,'Radiant One'],[.898,'￥6.00']],
+    [[.231,'Burg Wimmel'],[.898,'￥6.00']],
+    [[.229,titles[0]],[.825,'VR 独占'],[.898,'￥9.00']],
+    [[.229,'Hidden Cats in Rome'],[.89,'￥12.60']],
+    [[.071,'小计：'],[.875,'¥84.60']],[[.073,'合计：'],[.875,'¥84.60']],
+    [[.05,'支付方式：'],[.9,'（更改）']],[[.05,'Steam 帐户：'],[.3,'testbuyer']],
+  ];
+  const text=receiptText(rows,titles);
+  const detail=receiptBreakdown(text,list),proof=receiptBreakdown('购买确认信息\n帐户名称：testbuyer\n合计 ¥84.60',list);
+  assert.equal(detail.checkout,true);
+  assert.equal(detail.lines.length,7);
+  assert.deepEqual(detail.lines.map(x=>x.amount),[1100,1800,2200,600,600,900,1260]);
+  const result=orderPrices(items,detail,proof);
+  assert.equal(result.lineTotal,8460);
+  assert.equal(result.lineMismatch,false);
+  const order=newOrder();order.photos=[{scan:detail},{scan:proof}];reprice({order,games:items});
+  assert.equal(order.amount,'84.60');
+  assert.deepEqual(order.parts,['9.00','6.00','6.00','11.00','18.00','12.60','22.00']);
+  order.edits.set(items[5].appid,'12.50');reprice({order,games:items});
+  assert.equal(order.parts[5],'12.50','重识别保留已手填的金额');
+});
+
+test('括号旧名须唯一且整单对平，不接受附加内容、其他游戏、歧义标题、跨号或重复读数',()=>{
+  const sample='New Name (Cloud Road) ¥11.00\nOrbitcraft ¥13.00\n合计 ¥24.00\nSteam 帐户：testbuyer\n支付方式 更改';
+  const hasAlias=(text,list=accounts)=>receiptBreakdown(text,list).lines.some(row=>row.appid==='2000');
+  assert.equal(hasAlias(sample),true);
+  for(const invalid of ['Different Game (Cloud Road)','New DLC (Cloud Road)','New Name (Cloud Road) Deluxe',
+    'New Name (Cloud Road 2)','New Name (Cloud Road) ¥10.00','New Name (Cloud Road)\nCloud Road ¥11.00\nNew Name (Cloud Road)'])
+    assert.equal(hasAlias(sample.replace('New Name (Cloud Road)',invalid)),false,invalid);
+  assert.equal(hasAlias(sample.replace('24.00','24.01')),false);
+  assert.equal(hasAlias(sample.replace('New Name (Cloud Road) ¥11.00','Random Title ¥11.00\nNew Name (Cloud Road)')),false);
+  assert.equal(hasAlias(sample.replace('支付方式 更改','购买确认信息')),false);
+  assert.equal(hasAlias(sample.replace('testbuyer','someoneelse')),false);
+  assert.equal(hasAlias(sample,[...accounts,{username:'otheruser',games:[{name:'Cloud Road',appid:'9101'}]}]),false);
+});
+
+test('Vision 仅在标题列接受清单内唯一近似候选，绝不更改读出的金额、账号、续作编号和已知标题',()=>{
+  const scan=(raw,candidates,titles)=>receiptText([
+    [[.22,raw,candidates],[.91,'¥11.00',['¥17.00']]],
+    [[.22,'Orbitcraft'],[.91,'¥13.00']],
+    [[.03,'Steam 帐户'],[.3,'buyer_a',['buyer_b']]],[[.04,'支付方式'],[.94,'更改']],
+  ],titles);
+  const text=scan('Claud Road',['Cloud Road'],names);
+  assert.match(text,/^Cloud Road ¥11.00/);
+  assert.match(text,/Steam 帐户 buyer_a/);
+  assert.match(scan('Cloud Road',['Cloud Roam'],[...names,'Cloud Roam']),/^Cloud Road /);
+  assert.match(scan('Cloud Roaz',['Cloud Road','Cloud Roam'],[...names,'Cloud Roam']),/^Cloud Roaz /);
+  assert.match(scan('Cloud Road 2',['Cloud Road 3'],['Cloud Road 3']),/^Cloud Road 2 /);
+  assert.match(scan('Other Title',['Cloud Road'],names),/^Other Title /);
+  assert.match(scan('Cloud Road VR',['Cloud Road'],names),/^Cloud Road VR /);
+});

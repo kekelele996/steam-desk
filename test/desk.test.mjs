@@ -533,3 +533,23 @@ Paper Harbor ¥26.00
   assert.deepEqual(scan.lines.map(line => line.amount), [2030, 2600]);
   assert.equal(scan.lines.reduce((sum, line) => sum + line.amount, 0), 4630);
 });
+
+test('本机模型未就绪的结果不会缓存，重扫只提供清单标题作为候选', async () => {
+  const calls=[];
+  const desk=createDesk({
+    platform:makePlatform(),storage:seedLegacyPositions(repository()),
+    recognize:async (buffer,opts)=>{
+      calls.push(opts);
+      return calls.length===1 ? {available:false,text:''} : {available:true,text:'Sokobond Express ¥20.30\n合计 ¥20.30'};
+    },
+  });
+  assert.equal((await desk.scan({image})).available,false);
+  assert.deepEqual((await desk.scan({image})).finals,[2030]);
+  await desk.scan({image});
+  assert.equal(calls.length,2);
+  assert.ok(calls[0].titles.includes('Sokobond Express'));
+  assert.ok(!calls[0].titles.includes('deskuser4100'));
+  assert.deepEqual(Object.keys(calls[0]).sort(),['thorough','titles']);
+  await desk.scan({image,retry:true});
+  assert.equal(calls[2].thorough,true);
+});

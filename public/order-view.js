@@ -57,9 +57,18 @@ export function pricingMessage(d,games,s){
       (d.parts?.[i]===undefined||convert(d.parts[i])===prices[i]));
   if(bill.options.length>1)notes.push('明细图有多个结算总额，请核实订单。');
   if(bill.auto!==null&&receipt.auto!==null&&bill.auto!==receipt.auto)notes.push(`明细图合计 ${cash(bill.auto)}，购买确认页 ${cash(receipt.auto)}，请核对两张图是否出自同一笔订单。`);
-  if(lineMismatch)notes.push(lineTotal===null
-    ? `截图逐款金额未完整识别，无法与最终结算 ${cash(total)} 对账，请核对或手动修正分款金额。`
-    : `截图逐款合计 ${cash(lineTotal)}，与最终结算 ${cash(total)} 不一致，未自动套用逐款识别价，请核对或手动修正分款金额。`);
+  if(lineMismatch&&lineTotal===null){
+    const missing=games.filter(g=>{
+      const amounts=bill.forItem(g.appid);
+      return amounts.length!==1||amounts[0]<=0;
+    });
+    notes.push(`截图逐款金额未完整识别，无法与最终结算 ${cash(total)} 对账。请核对${missing.map(g=>`《${g.name}》`).join('、')}的单价。`);
+    for(const [i,g] of games.entries()){
+      const amounts=bill.forItem(g.appid);
+      if(amounts.length===1&&amounts[0]>0&&amounts[0]!==convert(d.parts[i]))
+        notes.push(`《${g.name}》截图为 ${cash(amounts[0])}，当前填写 ${cash(convert(d.parts[i]))}。`);
+    }
+  }else if(lineMismatch)notes.push(`截图逐款合计 ${cash(lineTotal)}，与最终结算 ${cash(total)} 不一致，未自动套用逐款识别价，请核对或手动修正分款金额。`);
   if(total!==null&&total!==bill.expected)notes.push(settled
     ? `已按最终结算价更新 ${games.length} 款实付，逐款合计 ${cash(total)} 与最终结算一致；页面参考合计 ${cash(bill.expected)}，${difference(total,bill.expected)}。`
     : `页面合计 ${cash(bill.expected)}，${s.proof?'实付':'结算'} ${cash(total)}，${difference(total,bill.expected)}。`);

@@ -9,6 +9,7 @@ const source = fileURLToPath(new URL('./vision.m', import.meta.url));
 const tesseract = ['/opt/homebrew/bin/tesseract', '/usr/local/bin/tesseract'].find(existsSync);
 let helper;
 let active = 0;
+let visionReady = false;
 
 // 系统异常可能附带标准输出和错误输出，这里统一静默降级。
 function run(file, args, timeout, input, signal) {
@@ -37,13 +38,16 @@ async function build() {
   return result === null ? null : file;
 }
 
-async function vision(buffer, signal) {
+async function vision(buffer, signal, titles, refine = false) {
   helper ??= build().catch(() => null);
   const file = await helper;
   if (!file || signal.aborted) return null;
-  const output = await run(file, [], 6500, buffer, signal);
+  // 本机首次加载 Vision 模型可能耗时近一分钟。加载完成后恢复短超时。
+  const timeout = visionReady ? (refine ? 11000 : 6500) : 65000;
+  const output = await run(file, refine ? ['--refine'] : [], timeout, buffer, signal);
   if (!output) return null;
-  try { return receiptText(JSON.parse(output)); } catch { return null; }
+  visionReady = true;
+  try { return receiptText(JSON.parse(output), titles); } catch { return null; }
 }
 
 function tesseractText(buffer, psm, timeout, signal) {
@@ -53,8 +57,8 @@ function tesseractText(buffer, psm, timeout, signal) {
 }
 
 // 系统更新后，Vision 首次准备模型可能较慢，超时后并行尝试本机已有的 Tesseract。
-async function localText(buffer, signal) {
-  const apple = vision(buffer, signal);
+async function localText(buffer, signal, titles) {
+  const apple = vision(buffer, signal, titles);
   if (!tesseract) return apple;
   let timer;
   const delay = new Promise(resolve => { timer = setTimeout(resolve, 2500); });
@@ -67,9 +71,9 @@ async function localText(buffer, signal) {
 }
 
 // 用户点“重新识别”时并行取多个本机结果，由上层按账号、商品行和金额对账质量择优。
-async function thoroughTexts(buffer, signal) {
+async function thoroughTexts(buffer, signal, titles) {
   const results = await Promise.all([
-    vision(buffer, signal),
+    vision(buffer, signal, titles, true),
     tesseractText(buffer, 11, 8000, signal),
     tesseractText(buffer, 4, 8000, signal),
   ]);
@@ -77,7 +81,7 @@ async function thoroughTexts(buffer, signal) {
 }
 
 /** 图片仅在本机识别。无法读取图片或识别工具不可用时，返回 available: false。 */
-export async function recognize(buffer, { thorough = false } = {}) {
+export async function recognize(buffer, { thorough = false, titles = [] } = {}) {
   const unavailable = { available: false, text: '' };
   if (process.platform !== 'darwin' || !Buffer.isBuffer(buffer) || buffer.length < 12 ||
       buffer.length > 20 * 1024 * 1024 || active >= 3) return unavailable;
@@ -85,12 +89,12 @@ export async function recognize(buffer, { thorough = false } = {}) {
   if (!/^(?:89504e470d0a1a0a|ffd8ff|52494646.{8}57454250)/.test(signature)) return unavailable;
   active++;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), thorough ? 12000 : 7000);
+  const timeout = setTimeout(() => controller.abort(), visionReady ? (thorough ? 12000 : 7000) : 70000);
   try {
     const stop = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
     const texts = thorough
-      ? await Promise.race([thoroughTexts(buffer, controller.signal), stop.then(() => [])])
-      : [await Promise.race([localText(buffer, controller.signal), stop])].filter(text => typeof text === 'string');
+      ? await Promise.race([thoroughTexts(buffer, controller.signal, titles), stop.then(() => [])])
+      : [await Promise.race([localText(buffer, controller.signal, titles), stop])].filter(text => typeof text === 'string');
     if (!texts.length) return unavailable;
     const variants = [...new Set(texts.map(text => text.trim()).filter(Boolean))];
     return { available: variants.length > 0, text: variants[0] || '', ...(thorough ? { variants } : {}) };
