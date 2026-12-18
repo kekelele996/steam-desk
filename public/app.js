@@ -3,7 +3,7 @@ import {MAX_ITEMS,available,quickBlock,splitCheck,convert} from './purchase.js';
 import {reminder,noteEditor,quickPreview,identity,batchList,batchPanel,purchaseRule,selectionSummary,setForms} from './batch.js';
 import {compareView,compareAmounts} from './amounts.js';
 import {newOrder,reprice,orderStatus,photoSlots,pricingMessage,orderPanel,confirmationView} from './order-view.js';
-import {matchedGames,belongs,orderPrices,orderConflict} from './order-check.js';
+import {matchedGames,belongs,orderPrices,orderConflict,orderAccountWarning} from './order-check.js';
 import {createRefunds} from './refunds.js';
 import {refundLabels} from './refund-model.js';
 import {enableHistoryImport} from './refund-import.js';
@@ -81,7 +81,7 @@ async function api(action,input) {
 function makeDraft(g) {
   if (!g) return;
   if (dirty(draft())) return;
-  drafts.set(key(),{version:g.version,revision:data.revision,browser,amount:g.mode==='append'?format(g.paid):'',photos:[],touched:false,loading:0,source:'',error:''});
+  drafts.set(key(),{version:g.version,revision:data.revision,browser,amount:g.mode==='append'?format(g.paid):'',photos:[],touched:false,loading:0,source:'',error:'',accountConfirmed:false});
 }
 function invalidDraft() { const d=draft(),g=game();return dirty(d) && (d.version!==g?.version || d.revision!==data?.revision || d.browser!==browser); }
 function chooseGame(id) {
@@ -223,13 +223,20 @@ function renderPhotos(){
   const uploadNote=$('#uploadNote');
   if(uploadNote)uploadNote.innerHTML=scanActions(d,dirty(d)&&!d.loading?'<button data-act="clear-request">清空草稿</button>':'');
   const names=d.photos.flatMap(p=>p.scan?.usernames||[]),ids=d.photos.flatMap(p=>p.scan?.appids||[]);
-  const mismatch=names.find(n=>n.toLowerCase()!==account().username.toLowerCase());
+  const mismatch=scanAccountMismatch(games,d);
   const {options:amounts,auto,entries,totalMatches}=compareAmounts(games,d);
-  const wrongId=d.photos.find(p=>p.scan?.appids.length && (multi()?p.scan.appids.some(id=>!basket().games.some(it=>it.appid===id)):!p.scan.appids.includes(g.appid)));
-  d.conflict=mismatch?`截图账号为 ${mismatch}，请核对账号。`:wrongId?`截图中 AppID ${wrongId.scan.appids.join('、')} 与所选游戏不符。`:'';
+  const wrongId=scanWrongAppId(games,d);
+  d.conflict=wrongId?`截图中 AppID ${wrongId} 与所选游戏不符。`:mismatch&&!d.accountConfirmed?`截图账号为 ${mismatch}，与当前账号 ${account().username} 不同。`:'';
+  const accountNotice=mismatch&&d.accountConfirmed&&!wrongId?'<p class="scan-text">已手动确认截图账号属于当前账号。</p>':'';
   const fill=amounts.length>1?`有多个金额，请核对结算总额 ${amounts.slice(0,5).map(v=>`<button class="amount-choice" data-act="price-choice" data-id="${v}">${cash(v,g.currency)}</button>`).join('')}`:auto===null?'未识别到明确总额，请按结算单填写。':'';
-  const facts=[fill,names.length?'账号吻合':'请核对登录账号',games.every(it=>ids.includes(it.appid))?'AppID 吻合':''].filter(Boolean).join(' · ');
-  note.innerHTML=d.conflict?alertBox(d.conflict,'danger'):d.loading?'<p class="scan-text">正在本机识别截图…</p>':`${compareView(games,d)}${d.photos.length&&!totalMatches?`<p class="scan-text">${facts}</p>`:''}`;
+  const accountFact=!names.length?'请核对登录账号':mismatch?(d.accountConfirmed?'账号已手动确认':'截图账号与当前账号不同'):'账号吻合';
+  const facts=[fill,accountFact,games.every(it=>ids.includes(it.appid))?'AppID 吻合':''].filter(Boolean).join(' · ');
+  const conflictHtml=d.conflict
+    ? (mismatch&&!d.accountConfirmed
+      ? `<div class="alert warn">${icon('info',17)}<span>${esc(d.conflict)}若截图确属当前账号（例如 OCR 误读），请核对后手动确认；否则请切换账号或更换截图。</span><button type="button" data-act="confirm-account">我已核对，确认账号一致</button></div>`
+      : alertBox(d.conflict,'danger'))
+    : '';
+  note.innerHTML=d.conflict?conflictHtml:d.loading?'<p class="scan-text">正在本机识别截图…</p>':`${accountNotice}${compareView(games,d)}${d.photos.length&&!totalMatches?`<p class="scan-text">${facts}</p>`:''}`;
   if($('#reviewButton')&&pair()){
     all('[data-part]').forEach((field,i)=>{
       const {g,recorded,scanned}=entries[i];
@@ -278,7 +285,7 @@ async function addPhotos(files){
   if (d.photos.length+files.length>4) return toast('每笔订单最多添加 4 张截图。',true);
   if (files.some(f=>!['image/png','image/jpeg','image/webp'].includes(f.type)))return toast('请选择 PNG、JPG 或 WebP 截图。',true);
   if (files.some(f=>f.size>8*1024*1024) || [...d.photos,...files].reduce((n,f)=>n+f.size,0)>16*1024*1024)return toast('单张最多 8 MB，合计最多 16 MB。',true);
-  d.username=account().username;d.loading++;d.error='';repaint();
+  d.username=account().username;d.accountConfirmed=false;d.loading++;d.error='';repaint();
   try {
     for(const file of files){
       const image=await dataUrl(file);
@@ -302,17 +309,17 @@ async function addPhotos(files){
     }
   } catch(error){d.error=error.message;}finally{d.loading--;repaint();}
 }
-function scanConflict(games,d){
+function scanAccountMismatch(games,d){
   const scans=d.photos.flatMap(p=>p.scan?[p.scan]:[]);
   const username=(d.username||account().username).toLowerCase();
-  const mismatch=scans.flatMap(s=>s.usernames||[]).find(n=>n.toLowerCase()!==username);
-  if(mismatch)return `截图账号为 ${mismatch}，与当前账号不同。`;
-  const wrong=scans.flatMap(s=>s.appids||[]).find(id=>!games.some(it=>it.appid===id));
-  return wrong?`截图中的 AppID ${wrong} 与当前所选游戏不符。`:'';
+  return scans.flatMap(s=>s.usernames||[]).find(n=>n.toLowerCase()!==username)||'';
+}
+function scanWrongAppId(games,d){
+  return d.photos.flatMap(p=>p.scan?.appids||[]).find(id=>!games.some(it=>it.appid===id))||'';
 }
 function autofill(d,games){
   const g=games[0],r=compareAmounts(games,d);
-  const conflict=!!scanConflict(games,d);
+  const conflict=!!scanWrongAppId(games,d)||(!!scanAccountMismatch(games,d)&&!d.accountConfirmed);
   if(!d.touched && !(g.mode==='append' && g.paid!==null)){
     d.amount=!conflict&&r.auto>0?format(r.auto):'';
     d.source=d.amount?'scan':'';
@@ -329,6 +336,8 @@ function retryMessage(d,b){
   if(b?.order){
     const conflict=orderConflict(account(),games,d.photos[0]?.scan,d.photos[1]?.scan);
     if(conflict)return {complete:false,message:`重新识别完成，但未回填金额：${conflict}`};
+    const accountWarning=orderAccountWarning(account(),d.photos[0]?.scan,d.photos[1]?.scan);
+    if(accountWarning&&!d.accountConfirmed)return {complete:false,message:`重新识别完成，但${accountWarning}`};
     const priced=orderPrices(games,d.photos[0]?.scan,d.photos[1]?.scan);
     const linesOk=games.every(g=>Number.isSafeInteger(g.paid)||priced.bill.forItem(g.appid).length===1);
     const totalOk=priced.total!==null;
@@ -337,8 +346,10 @@ function retryMessage(d,b){
     if(priced.lineMismatch)return {complete:false,message:'重新识别完成，逐款合计与总价不一致，请核对。'};
     return {complete:false,message:'重新识别完成，部分单款价格仍未识别，请核对或再次重试。'};
   }
-  const conflict=scanConflict(games,d);
-  if(conflict)return {complete:false,message:`重新识别完成，但未回填金额：${conflict}请切换账号或更换截图。`};
+  const wrong=scanWrongAppId(games,d);
+  if(wrong)return {complete:false,message:`重新识别完成，但未回填金额：截图中 AppID ${wrong} 与所选游戏不符，请更换截图。`};
+  const mismatch=scanAccountMismatch(games,d);
+  if(mismatch&&!d.accountConfirmed)return {complete:false,message:`重新识别完成，但截图账号为 ${mismatch}，与当前账号不同。请核对后点击「我已核对，确认账号一致」手动确认，或切换账号/更换截图。`};
   if(games.length===1){
     const g=games[0];
     if(!isPaid(g))return {complete:true,message:'重新识别完成，已刷新截图信息。'};
@@ -362,6 +373,9 @@ async function retryScans(){
   const b=multi()?basket():null, d=b?(b.order||b.pair||b.compare):draft();
   if(!d||d.loading||sending||reviewing||!d.photos.some(p=>p?.data))return;
   if(!b&&!isPaid(game()))return;
+  const confirmedFor=d.accountConfirmed
+    ? (b?.order?orderAccountWarning(account(),b.games,d.photos[0]?.scan,d.photos[1]?.scan):scanAccountMismatch(b?b.games:[game()],d))
+    : null;
   const bulk=!!b,owner=selected,original=key();
   const active=()=>selected===owner&&(bulk
     ?baskets.get(owner)===b&&(b.order===d||b.pair===d||b.compare===d)
@@ -383,8 +397,14 @@ async function retryScans(){
     }
     if(!active())return;
     if(b?.order){
+      if(d.accountConfirmed){
+        const currentWarning=orderAccountWarning(account(),b.games,d.photos[0]?.scan,d.photos[1]?.scan);
+        if(currentWarning!==confirmedFor)d.accountConfirmed=false;
+      }
       matchOrder(b);
     }else{
+      const currentMismatch=scanAccountMismatch(b?b.games:[game()],d);
+      if(d.accountConfirmed&&currentMismatch!==confirmedFor)d.accountConfirmed=false;
       autofill(d,b?b.games:[game()]);
     }
     notice=retryMessage(d,b);
@@ -560,7 +580,7 @@ function matchOrder(b,force=false){
   const d=b.order,detail=d.photos[0]?.scan;
   const a=data.accounts.find(x=>baskets.get(x.id)===b);
   if(!a)return;
-  if(detail&&belongs(a,detail)&&!detail.confirmation){
+  if(detail&&!detail.confirmation){
     const matches=matchedGames(a,detail);
     // 手选清单不悄悄扩大。已经登记的同单项也要计入合计，随后会自动跳过。
     const extraRecorded=b.games.every(g=>matches.some(x=>x.appid===g.appid)) && matches.every(g=>g.proofs||b.games.some(x=>x.appid===g.appid));
@@ -579,7 +599,7 @@ function moveOrder(id){
   if(!preferred(id)||a.disabled||!a.ready||d.photos.some(p=>!belongs(a,p?.scan)))return toast('请核对两张截图的账号，再继续。',true);
   if(target?.games.length||dirty(target?.order||target?.pair||target?.compare))return toast('目标账号已有选择或草稿，请先处理。',true);
   const b={active:true,order:d,games:[],browser:preferred(id),revision:data.revision};
-  d.manual=false;d.edits.clear();d.touched=false;d.error='';
+  d.manual=false;d.edits.clear();d.touched=false;d.error='';d.accountConfirmed=false;
   baskets.set(id,b);delete source.order;setForms(source);chooseAccount(id);matchOrder(b,true);
 }
 async function addOrderPhotos(files,slot){
@@ -594,7 +614,7 @@ async function addOrderPhotos(files,slot){
   const d=startOrder(b);
   const positions=files.length===2?[0,1]:[slot??open[0]];
   if(slot!==undefined||files.length===2)d.explicit=true;
-  d.loading+=files.length;d.error='';d.lastIssue='';
+  d.loading+=files.length;d.error='';d.lastIssue='';d.accountConfirmed=false;
   const jobs=files.map((file,i)=>{
     const photo={size:file.size};d.photos[positions[i]]=photo;
     return {file,photo,position:positions[i]};
@@ -617,7 +637,7 @@ async function addOrderPhotos(files,slot){
   if(!d.explicit&&!d.photos[1]&&first?.scan&&!first.scan.checkout&&b.games.length===2&&b===basket()&&multi()&&!d.error){
     setForms(b);
     if(b.pair){
-      delete b.order;const p=b.pair;p.photos=[first];p.username=account().username;
+      delete b.order;const p=b.pair;p.photos=[first];p.username=account().username;p.accountConfirmed=!!d.accountConfirmed;
       if(d.edits.size){p.parts=d.parts;p.partsEdited=true;}
       if(d.touched){p.amount=d.amount;p.touched=true;}
       autofill(p,b.games);refreshOrder(b);return;
@@ -640,7 +660,7 @@ async function reviewImport(){
   const d=order(),b=basket(),a=account();
   if(!d||d.run||!online||!orderStatus(data,a,b).canReview)return;
   const ref=selectionRef();
-  const input={...ref,clientSteps:true,items:ref.items.map((it,i)=>{
+  const input={...ref,accountConfirmed:d.accountConfirmed===true,clientSteps:true,items:ref.items.map((it,i)=>{
     const g=a.games.find(g=>g.appid===it.appid);
     return {...it,mode:g.mode,version:g.version,amount:d.parts[i]};
   }),total:d.amount,images:d.photos.map(p=>p.data)};
@@ -755,7 +775,7 @@ async function launchStores(cart){
 }
 function pairInput(){
   const d=pair(),ref=selectionRef();
-  return {...ref,items:ref.items.map((item,i)=>({...item,amount:d.parts[i]})),total:d.amount,images:d.photos.map(p=>p.data)};
+  return {...ref,accountConfirmed:d.accountConfirmed===true,items:ref.items.map((item,i)=>({...item,amount:d.parts[i]})),total:d.amount,images:d.photos.map(p=>p.data)};
 }
 async function reviewPair(){
   const d=pair();
@@ -1163,7 +1183,7 @@ async function reviewOrder(){
   if(reviewing||sending||!online||!draft()||$('#reviewButton')?.disabled)return;
   const d=draft(),g=game(),start=key();if(!displayed().includes(g))return;
   if(isPaid(g)&&(!/^(0|[1-9]\d{0,5})(\.\d{1,2})?$/.test(d.amount.trim()) || Number(d.amount)<=0)){errorForm('请输入实付金额，大于 0 并最多保留两位小数。');return;}
-  const input={...ref(),amount:isPaid(g)?d.amount.trim():'',images:d.photos.map(p=>p.data)};
+  const input={...ref(),accountConfirmed:d.accountConfirmed===true,amount:isPaid(g)?d.amount.trim():'',images:d.photos.map(p=>p.data)};
   reviewing=true;updateButton();$('#formError').innerHTML='';
   try {
     const r=await api('review',input);
@@ -1325,14 +1345,14 @@ async function action(btn){
     case 'order-file':$('#orderFiles').dataset.slot=id;$('#orderFiles').click();break;
     case 'order-remove':{
       const d=order();if(!d||d.run||d.loading)return;
-      d.photos[Number(id)]=null;d.error='';d.touched=false;
+      d.photos[Number(id)]=null;d.error='';d.touched=false;d.accountConfirmed=false;
       if(!d.photos.some(Boolean)&&!d.edits.size){setSelection(basket().games.filter(g=>available(g)));break;}
       reprice(basket());refreshOrder(basket());break;
     }
     case 'order-preview':modal('preview',id==='0'?'明细图 · 仅本机核价':'购买确认 · 共用凭证',`<img class="preview-image" alt="订单截图" src="${order().photos[Number(id)].data}">`);break;
     case 'rematch':matchOrder(basket(),true);break;
     case 'move-order':moveOrder(id);break;
-    case 'swap-order':order().photos.reverse();order().error='';matchOrder(basket(),true);break;
+    case 'swap-order':order().photos.reverse();order().error='';order().accountConfirmed=false;matchOrder(basket(),true);break;
     case 'order-review':await reviewImport();break;
     case 'order-commit':await confirmImport();break;
     case 'pause-order':order().run=null;refreshOrder(basket());break;
@@ -1361,7 +1381,22 @@ async function action(btn){
     case 'copy':await navigator.clipboard.writeText(game().appid);toast('已复制 AppID');break;
     case 'upload':$('#files')?.click();break;
     case 'retry-scan':await retryScans();break;
-    case 'remove':{const d=currentDraft();d.photos.splice(Number(id),1);d.error='';autofill(d,multi()?basket().games:[game()]);if(!d.photos.length&&!d.amount)d.touched=false;renderPhotos();updateButton();renderAccounts();renderRows();break;}
+    case 'confirm-account':{
+      const d=currentDraft();if(!d)return;
+      if(order()){
+        if(!orderAccountWarning(account(),d.photos[0]?.scan,d.photos[1]?.scan))return;
+        d.accountConfirmed=true;
+        renderBatch();
+      }else{
+        const games=multi()?basket().games:[game()];
+        if(!scanAccountMismatch(games,d))return;
+        d.accountConfirmed=true;d.conflict='';
+        autofill(d,games);renderPhotos();updateButton();
+      }
+      renderAccounts();renderRows();toast('已手动确认截图账号，请继续核对金额');
+      break;
+    }
+    case 'remove':{const d=currentDraft();d.photos.splice(Number(id),1);d.error='';d.accountConfirmed=false;autofill(d,multi()?basket().games:[game()]);if(!d.photos.length&&!d.amount)d.touched=false;renderPhotos();updateButton();renderAccounts();renderRows();break;}
     case 'preview':modal('preview','支付凭证预览',`<img class="preview-image" alt="支付截图" src="${currentDraft().photos[Number(id)].data}">`);break;
     case 'price-choice':case 'use-price':{
       const field=$('#amount'); if(!field||field.readOnly)return;

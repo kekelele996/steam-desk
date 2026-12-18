@@ -2,11 +2,11 @@ import {icon,esc,price,cash,browserArt,positionName,suffix,alertBox,artwork,delt
 import {reminder,selectionSummary,identity} from './batch.js';
 import {orderStep} from './order-rules.js';
 import {convert,MAX_ITEMS} from './purchase.js';
-import {orderConflict,orderPrices,asMoney,orderSplit,matchedGames,belongs,keepMarked} from './order-check.js';
+import {orderConflict,orderAccountWarning,orderPrices,asMoney,orderSplit,matchedGames,belongs,keepMarked} from './order-check.js';
 import {difference} from './amounts.js';
 
 export function newOrder(prior){
-  return {photos:[prior?.photos[0]??null,null],loading:0,edits:new Map(),amount:prior?.amount||'',parts:[],touched:!!prior?.touched,error:''};
+  return {photos:[prior?.photos[0]??null,null],loading:0,edits:new Map(),amount:prior?.amount||'',parts:[],touched:!!prior?.touched,error:'',accountConfirmed:false};
 }
 export function reprice(b){
   const d=b.order,[detail,proof]=d.photos.map(p=>p?.scan);
@@ -23,15 +23,17 @@ export function orderStatus(data,a,b){
   const step=orderStep(a,entries),valid=b.games.length>=2;
   const stale=data.bindings[b.browser]!==a.id||b.revision!==data.revision||current.some((g,i)=>!g || g.price!==b.games[i].price || g.step!==b.games[i].step);
   const conflict=orderConflict(a,b.games,detail,proof);
+  const accountWarning=orderAccountWarning(a,detail,proof);
   const pending=data.journal.some(e=>e.state==='pending'&&ids.includes(e.appid));
   const split=d.amount||d.edits.size?orderSplit(d.parts,d.amount):'';
   const error=stale?'清单价格、归属或 Ego 设置变了，请重选并核对。':pending?'订单中有待核实记录，请先查看提交记录。':
     d.error||conflict||(valid && !split?step.blocked:'');
   const count=b.games.length-step.done.length;
   const matched=matchedGames(a,detail);
-  const canRematch=matched.length>=2 && matched.length<=MAX_ITEMS && belongs(a,detail) && (matched.length!==ids.length||matched.some(g=>!ids.includes(g.appid)));
-  const canReview=!!(detail&&proof&&valid&&!error&&!split&&!d.loading&&!step.blocked&&count>0);
-  return {detail,proof,current,step,valid,conflict,split,error,count,matched,canRematch,canReview};
+  const accountMatches=belongs(a,detail)||d.accountConfirmed===true;
+  const canRematch=matched.length>=2 && matched.length<=MAX_ITEMS && accountMatches && (matched.length!==ids.length||matched.some(g=>!ids.includes(g.appid)));
+  const canReview=!!(detail&&proof&&valid&&!error&&!split&&!d.loading&&!step.blocked&&count>0&&!(accountWarning&&!d.accountConfirmed));
+  return {detail,proof,current,step,valid,conflict,accountWarning,split,error,count,matched,canRematch,canReview};
 }
 export function photoSlots(d){
   const locked=!!(d?.run || d?.complete);
@@ -63,7 +65,10 @@ export function pricingMessage(d,games,s){
     : `页面合计 ${cash(bill.expected)}，${s.proof?'实付':'结算'} ${cash(total)}，${difference(total,bill.expected)}。`);
   if(!s.proof && d.touched && bill.auto!==null && total!==null && total!==bill.auto)notes.push(`填写金额与明细图合计 ${cash(bill.auto)} 不同。`);
   if(s.split)notes.push(s.split);
-  return notes.length?alertBox(notes.join(' ')):'';
+  const accountNotice=s.accountWarning&&!d.accountConfirmed
+    ? `<div class="alert warn">${icon('info',17)}<span>${esc(s.accountWarning)}</span><button type="button" data-act="confirm-account">我已核对，确认账号一致</button></div>`
+    : d.accountConfirmed&&s.accountWarning ? '<p class="scan-text">已手动确认截图账号属于当前账号。</p>' : '';
+  return accountNotice+(notes.length?alertBox(notes.join(' ')):'');
 }
 const pad=n=>String(n).padStart(2,'0');
 export function orderPanel(data,a,b,s){

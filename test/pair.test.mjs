@@ -109,10 +109,22 @@ test('已购补录可跳过之前的待购游戏，明确提示并要求确认',
   assert.equal(done.ok,true);
 });
 
-test('截图中有其他账号或额外 AppID 时硬拦截，其他标题和金额异常必须确认',async()=>{
-  for(const text of ['deskuser4100 deskuser41100','deskuser12345','AppID 1701330 AppID 1234','App ID 9000911']) {
+test('截图中有其他账号时需手动确认，额外 AppID 仍硬拦截，其他标题和金额异常必须确认',async()=>{
+  for (const text of ['deskuser4100 deskuser41100','deskuser12345']) {
     const {desk,input,writes}=await setup({text});
-    await assert.rejects(desk.pairReview(input),/账号|AppID/);
+    const report=await desk.pairReview(input);
+    assert.match(report.warnings.join(),/与当前账号/);
+    await assert.rejects(desk.pairSubmit({...input,ticket:report.ticket,confirm:true,ack:true}),/手动确认/);
+    assert.equal(writes.length,0);
+    const confirmed=await desk.pairReview({...input,accountConfirmed:true});
+    assert.equal(confirmed.warnings.some(warning=>warning.includes('与当前账号')),false);
+    const done=await desk.pairSubmit({...input,accountConfirmed:true,ticket:confirmed.ticket,confirm:true});
+    assert.equal(done.ok,true);
+    assert.equal(writes.length,2);
+  }
+  for (const text of ['AppID 1701330 AppID 1234','App ID 9000911']) {
+    const {desk,input,writes}=await setup({text});
+    await assert.rejects(desk.pairReview(input),/AppID/);
     assert.equal(writes.length,0);
   }
   for (const opts of [{text:'Amber Railway'},{text:'实付 22 元'},{text:'¥6.00 ¥15.00'},{available:false,text:''}]) {

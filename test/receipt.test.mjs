@@ -36,7 +36,7 @@ test('相似尾号、列表外账号、多个账号和重复识别', () => {
   assert.deepEqual(parse('账号deskuser410010').usernames, ['deskuser410010']);
   assert.deepEqual(parse('DeskUser 4100／deskuser41100, deskuser9999 | DESKUSER4100 | pilot_912').usernames,
     ['deskuser4100', 'deskuser41100', 'deskuser9999', 'pilot_912']);
-  assert.deepEqual(parse('nodeskuser4100  deskuser41100a _deskuser111 deskuser4100_x deskuser41O0').usernames, []);
+  assert.deepEqual(parse('nodeskuser4100  deskuser41100a _deskuser111 deskuser4100_x deskuser41O00').usernames, []);
 });
 
 test('只识别有明确标签或商店地址的游戏 AppID，不猜测其他编号', () => {
@@ -172,6 +172,9 @@ test('OCR 账号中的 0/o、1/l 混淆只在唯一匹配已配置账号时归�
 
   const oneLetter = [{ username: 'buyer_l0', games: [{ appid: '123', name: '纸片奇旅' }] }];
   assert.deepEqual(parseReceipt('Steam 账户：buyer_10', oneLetter).usernames, ['buyer_l0']);
+  const letterConfused = [{ username: 'pilot_alpha_l0', games: [{ appid: '123', name: '纸片奇旅' }] }];
+  assert.deepEqual(parseReceipt('Steam 账户：pilot_alpha_i0', letterConfused).usernames, ['pilot_alpha_l0']);
+  assert.deepEqual(parse('deskuser41O0').usernames, ['deskuser4100']);
 
   const different = 'Steam 账户：buyer_18\n纸片奇旅 ¥6.90\n合计 ¥6.90';
   assert.deepEqual(parseReceipt(different, one).usernames, ['buyer_18']);
@@ -184,6 +187,12 @@ test('OCR 账号中的 0/o、1/l 混淆只在唯一匹配已配置账号时归�
   const ambiguousText = 'Steam 账户：buyer_11\n另一款 ¥6.90\n合计 ¥6.90';
   assert.deepEqual(parseReceipt(ambiguousText, ambiguous).usernames, ['buyer_11']);
   assert.deepEqual(receiptBreakdown(ambiguousText, ambiguous).lines, []);
+
+  const ambiguousLetters = [
+    { username: 'buyer_l0', games: [{ appid: '123', name: '纸片奇旅' }] },
+    { username: 'buyer_i0', games: [{ appid: '123', name: '另一款' }] },
+  ];
+  assert.deepEqual(parseReceipt('Steam 账户：buyer_10', ambiguousLetters).usernames, ['buyer_10']);
 });
 
 test('封面文字和完整标题拆成两行时，仍能提取首款价格并与合计对平', () => {

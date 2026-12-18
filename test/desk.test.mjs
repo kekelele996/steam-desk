@@ -251,13 +251,38 @@ test('采购人、重复 AppID、相似登录名、损坏的历史凭证和未�
   assert.deepEqual(normalize(data, { selectedAccounts: legacySelected }).accounts[0].games.map(g => g.mode), [null, null, null, null]);
 });
 
-test('识别出相似账号、多个账号或错误 AppID 必须换图，不能只点确认', async () => {
+test('识别出其他账号时需手动确认，通用异常确认不能绕过，错误 AppID 仍必须换图', async () => {
   const other = makePlatform().data.accounts[2].username;
-  for (const [text, message] of [[other, /账号/], [`deskuser4100 ${other}`, /账号/], ['App ID: 9000602', /AppID/]]) {
+  for (const text of [other, `deskuser4100 ${other}`]) {
     const { desk, writes } = setup(text);
-    await assert.rejects(desk.review({ ...draft(await desk.state()), ack: true }), message);
+    const input = draft(await desk.state());
+    const report = await desk.review(input);
+    assert.match(report.warnings.join(), /与当前账号.*不同/);
+    await assert.rejects(
+      desk.submit({ ...input, ticket: report.ticket, confirm: true, ack: true }),
+      /手动确认/,
+    );
     assert.equal(writes.length, 0);
+    const confirmed = await desk.review({ ...input, accountConfirmed: true });
+    assert.equal(confirmed.warnings.some(warning => warning.includes('与当前账号')), false);
+    const result = await desk.submit({ ...input, accountConfirmed: true, ticket: confirmed.ticket, confirm: true });
+    assert.equal(result.ok, true);
+    assert.equal(writes.length, 1);
   }
+  const { desk, writes } = setup('App ID: 9000602');
+  await assert.rejects(desk.review({ ...draft(await desk.state()), ack: true }), /AppID/);
+  assert.equal(writes.length, 0);
+});
+
+test('OCR 把已绑定账号里的字符混淆时可唯一纠正并正常提交', async () => {
+  const { desk, writes } = setup('Steam 账户：deskuser4l00\nApp ID: 1701330\n实付 20.30 元');
+  const input = draft(await desk.state());
+  const report = await desk.review(input);
+  assert.equal(report.username, 'deskuser4100');
+  assert.deepEqual(report.warnings, []);
+  const result = await desk.submit({ ...input, ticket: report.ticket, confirm: true });
+  assert.equal(result.ok, true);
+  assert.equal(writes.length, 1);
 });
 
 test('识别出其他标题和多个实付候选，或实付偏离平台价格，要求人工确认', async () => {

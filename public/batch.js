@@ -77,12 +77,12 @@ export function batchPanel({data,a,b,bs,basket,stale,canPick,hasDraft,upload,slo
     ${purchaseRule(a,games)}${form}`);
 }
 export function batchDraft(games){
-  return {photos:[],amount:'',touched:false,source:'',error:'',loading:0,parts:games.map(g=>(g.price/100).toFixed(2)),partsEdited:false};
+  return {photos:[],amount:'',touched:false,source:'',error:'',loading:0,parts:games.map(g=>(g.price/100).toFixed(2)),partsEdited:false,accountConfirmed:false};
 }
 export function setForms(basket){
   const {games}=basket;
   basket.pair=pairable(games)?batchDraft(games):null;
   basket.compare=!basket.pair && games.length>0 && games.every(g=>g.currency==='CNY') && games.some(g=>g.price>0)
-    ? {photos:[],amount:'',touched:false,source:'',error:'',loading:0,compareOnly:true}:null;
+    ? {photos:[],amount:'',touched:false,source:'',error:'',loading:0,compareOnly:true,accountConfirmed:false}:null;
   return basket;
 }

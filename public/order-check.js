@@ -7,6 +7,17 @@ export const matchedGames=(account,scan)=>account.games.filter(g=>idsOf(scan).in
 export const belongs=(account,scan)=>(scan?.usernames||[]).every(name=>name.toLowerCase()===account.username.toLowerCase());
 export const asMoney=n=>Number.isSafeInteger(n)?(n/100).toFixed(2):'';
 export const keepMarked=(games,total)=>games.length>1 && games.every(g=>g.paid===null||g.paid===g.price) && games.reduce((n,g)=>n+g.price,0)===total;
+export function orderAccountWarning(account,detail,proof){
+  const messages=[];
+  for(const [label,scan] of [['明细图',detail],['购买确认页',proof]]){
+    if(!scan)continue;
+    const other=[...new Set((scan.usernames||[]).filter(n=>n.toLowerCase()!==account.username.toLowerCase()))];
+    if(other.length)messages.push(`${label}识别账号 ${other.join('、')} 与当前账号 ${account.username} 不同`);
+  }
+  if(proof && !(proof.usernames||[]).length)messages.push('购买确认页未识别到账户名称');
+  if(!messages.length)return '';
+  return `${messages.join('；')}。若截图确属当前账号（例如 OCR 误读），请手动确认后继续；否则请切换账号或更换截图。`;
+}
 export function orderPrices(games,detail,proof){
   // 第二张的最终扣款是结算依据，明细图只有核价用途，不会替代付款证明。
   const bill=orderAmounts(games,detail?[detail]:[],null);
@@ -23,13 +34,11 @@ export function orderPrices(games,detail,proof){
 export function orderConflict(account,games,detail,proof){
   for(const scan of [detail,proof]){
     if(!scan)continue;
-    if(!belongs(account,scan))return `截图账号 ${scan.usernames.join('、')} 与当前账号 ${account.username} 不同，请切换账号后重新添加。`;
     if(idsOf(scan).some(id=>!account.games.some(g=>g.appid===id)))return '截图含其他账号的游戏，请核对账号和订单。';
   }
   if(detail?.confirmation||proof?.checkout)return '请把游戏明细放在第 1 张，购买确认凭证放在第 2 张。';
   if(detail && proof && detail.digest===proof.digest)return '两张截图相同，请分别添加明细和购买确认页。';
   if(proof && !proof.confirmation)return '第 2 张未识别到购买确认信息，请截取包含账号、合计和确认信息的 Steam 购买成功页。';
-  if(proof && !proof.usernames.length)return '第 2 张未识别到账户名称，请补全购买确认页。';
   if(proof && proof.finals?.length!==1)return '第 2 张没有唯一的结算总额，请换一张能看清合计的购买确认页。';
   if(!detail)return '';
   if(!idsOf(detail).length&&(proof||games.length<2))return '第 1 张未能识别游戏，请保留明细页的游戏名称、单价和合计。';

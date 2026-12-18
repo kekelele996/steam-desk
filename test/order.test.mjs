@@ -89,7 +89,7 @@ test('合成明细可识别六个 AppID 及 191 元合计，确认图只含账�
   assert.deepEqual(writes, []);
 });
 
-test('六款按最终结算价回填，OCR 账号 0/o 混淆可唯一纠正，真正不同账号仍拦截', async () => {
+test('六款按最终结算价回填，OCR 账号 0/o 混淆可唯一纠正，真正不同账号需手动确认', async () => {
   const listed = [1500, 1100, 1240, 1050, 700, 900];
   const settled = [1500, 1100, 1240, 1050, 350, 603];
   const titles = ['FallenCore', '城市生存计划', "Aspire: Ina's Tale", 'LOUD', 'RunBean Galactic', '挂机神话'];
@@ -137,11 +137,20 @@ test('六款按最终结算价回填，OCR 账号 0/o 混淆可唯一纠正，�
   assert.deepEqual(d.parts, settled.map(money));
   assert.equal(d.amount, '58.43');
   assert.match(pricingMessage(d, account.games, ready), /已按最终结算价更新 6 款实付/);
-  const wrong = {...d, photos:[
+  const wrong = {...d, accountConfirmed:false, photos:[
     {data:input.images[0], scan:{...detail, usernames:['deskuser4108']}},
     {data:input.images[1], scan:proof},
   ]};
-  assert.match(orderStatus(data, account, {...basket, order:wrong}).error, /不同/);
+  const wrongBasket={...basket, order:wrong};
+  const wrongStatus=orderStatus(data, account, wrongBasket);
+  assert.equal(wrongStatus.error, '');
+  assert.match(wrongStatus.accountWarning, /不同/);
+  assert.equal(wrongStatus.canReview, false);
+  assert.match(pricingMessage(wrong, account.games, wrongStatus), /data-act="confirm-account"/);
+  wrong.accountConfirmed=true;
+  const confirmedStatus=orderStatus(data, account, wrongBasket);
+  assert.equal(confirmedStatus.canReview, true);
+  assert.match(pricingMessage(wrong, account.games, confirmedStatus), /已手动确认/);
 
   const report = await desk.orderReview(input);
   assert.equal(report.total, 5843);
@@ -416,16 +425,29 @@ test('已付款首款回读成功即允许下一款，无需等待下载，消�
   checkUpload(writes[1], 1);
 });
 
-test('任一图账号不符、明细指向其他游戏或选入另一账号的游戏时，不签发订单票据', async () => {
+test('明细指向其他游戏或选入另一账号的游戏仍拦截，截图账号不同可手动确认', async () => {
   for (const changeText of [
-    (t, username, other) => { t.detail = t.detail.replace(username, other.username); },
-    (t, username, other) => { t.proof = t.proof.replace(username, other.username); },
     (t, username, other) => { t.detail = t.detail.replace('Second Game', other.games[1].name_zh); },
     (t, username, other) => { t.detail += `\nAppID ${other.games[1].appid}`; },
   ]) {
     const {desk, input, writes} = await setup({changeText});
     await refused(desk.orderReview(input));
     assert.deepEqual(writes, []);
+  }
+  for (const changeText of [
+    (t, username, other) => { t.detail = t.detail.replace(username, other.username); },
+    (t, username, other) => { t.proof = t.proof.replace(username, other.username); },
+  ]) {
+    const {desk, input, writes} = await setup({changeText});
+    const report = await desk.orderReview(input);
+    assert.match(report.warnings.join(), /不同/);
+    await assert.rejects(submit(desk, input, report.ticket, { ack: true }), /手动确认/);
+    assert.deepEqual(writes, []);
+    const confirmed = await desk.orderReview({ ...input, accountConfirmed: true });
+    assert.equal(confirmed.warnings.some(warning => warning.includes('不同')), false);
+    const result = await submit(desk, input, confirmed.ticket, { accountConfirmed: true });
+    assert.equal(result.ok, true);
+    assert.equal(writes.length, 1);
   }
   const {desk, input, writes} = await setup();
   const foreign = (await desk.state()).accounts.find(a => a.id !== input.account).games[0];
@@ -634,18 +656,31 @@ test('续办时已成功项的金额或凭证被改，或后续项换了账号�
   }
 });
 
-test('购买确认缺少有效账号、明确合计或订单完成标记时，即使明细准确也禁止登记', async () => {
+test('购买确认缺少明确合计或订单完成标记仍拦截，缺少账号或出现其他账号需手动确认', async () => {
   for (const changeText of [
-    (t, username) => { t.proof = t.proof.replace(username, ''); },
     t => { t.proof = t.proof.replace('合计 ¥191.00', ''); },
     t => { t.proof += '\n合计 ¥190.99'; },
     t => { t.proof = t.proof.replace('合计 ¥191.00', '合计 ¥190.99'); },
     (t, username) => { t.proof = `检查并购买\nSteam 账户：${username}\n合计 ¥191.00`; },
-    (t, username, other) => { t.proof += `\n帐户名称：${other.username}`; },
   ]) {
     const {desk, input, writes} = await setup({changeText});
     await refused(desk.orderReview(input));
     assert.deepEqual(writes, []);
+  }
+  for (const [label, changeText] of [
+    ['缺少账号', (t, username) => { t.proof = t.proof.replace(username, ''); }],
+    ['出现其他账号', (t, username, other) => { t.proof += `\n帐户名称：${other.username}`; }],
+  ]) {
+    const {desk, input, writes} = await setup({changeText});
+    const report = await desk.orderReview(input);
+    assert.match(report.warnings.join(), label === '缺少账号' ? /未识别到账户名称/ : /不同/);
+    await assert.rejects(submit(desk, input, report.ticket, { ack: true }), /手动确认/);
+    assert.deepEqual(writes, []);
+    const confirmed = await desk.orderReview({ ...input, accountConfirmed: true });
+    assert.equal(confirmed.warnings.some(warning => /未识别到账户名称|不同/.test(warning)), false);
+    const result = await submit(desk, input, confirmed.ticket, { accountConfirmed: true });
+    assert.equal(result.ok, true);
+    assert.equal(writes.length, 1);
   }
 });
 
