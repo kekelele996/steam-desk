@@ -454,14 +454,14 @@ test('主页状态同时返回所有已保存采购人的脱敏账号摘要，�
 
   const state = await desk.state(true);
   assert.equal(state.owner, '其他采购人');
-  assert.deepEqual(state.ownerGroups.map(item => item.owner), ['其他采购人', '示例采购人']);
-  assert.deepEqual(state.ownerGroups.map(item => item.active), [true, false]);
-  assert.deepEqual(state.ownerGroups[0].accounts.map(item => item.id), ['Account_301', 'Account_302']);
-  assert.deepEqual(state.ownerGroups[1].accounts.map(item => item.id), ['Account_901', 'Account_902']);
-  assert.deepEqual(state.ownerGroups[1].accounts.map(item => item.username), ['sample_user_901', 'sample_user_902']);
-  assert.deepEqual(state.ownerGroups[1].positions, configs['示例采购人'].positions);
-  assert.deepEqual(state.ownerGroups[1].bindings, configs['示例采购人'].accounts);
-  const account901 = state.ownerGroups[1].accounts[0];
+  assert.deepEqual(state.ownerGroups.map(item => item.owner), ['示例采购人', '其他采购人']);
+  assert.deepEqual(state.ownerGroups.map(item => item.active), [false, true]);
+  assert.deepEqual(state.ownerGroups[1].accounts.map(item => item.id), ['Account_301', 'Account_302']);
+  assert.deepEqual(state.ownerGroups[0].accounts.map(item => item.id), ['Account_901', 'Account_902']);
+  assert.deepEqual(state.ownerGroups[0].accounts.map(item => item.username), ['sample_user_901', 'sample_user_902']);
+  assert.deepEqual(state.ownerGroups[0].positions, configs['示例采购人'].positions);
+  assert.deepEqual(state.ownerGroups[0].bindings, configs['示例采购人'].accounts);
+  const account901 = state.ownerGroups[0].accounts[0];
   assert.equal(account901.totalGames, 2);
   assert.equal(account901.doneGames, 1);
   assert.equal(account901.next, '1701330');
@@ -470,15 +470,27 @@ test('主页状态同时返回所有已保存采购人的脱敏账号摘要，�
   assert.doesNotMatch(JSON.stringify(state.ownerGroups), sensitive);
   assert.doesNotMatch(JSON.stringify(state.ownerGroups), /"games"|sample_user_903/);
 
+  const back = desk.bindings({
+    revision: state.revision, owner: '示例采购人', positions: configs['示例采购人'].positions,
+    selectedAccounts: configs['示例采购人'].accounts, bindings: configs['示例采购人'].accounts,
+    egoProfiles: configs['示例采购人'].profiles,
+  });
+  assert.equal(back.owner, '示例采购人');
+  const stable = await desk.state(true);
+  assert.deepEqual(stable.ownerGroups.map(item => item.owner), ['示例采购人', '其他采购人']);
+  assert.deepEqual(stable.ownerGroups.map(item => item.active), [true, false]);
+  assert.deepEqual(stable.ownerGroups[0].accounts.map(item => item.id), ['Account_901', 'Account_902']);
+  assert.deepEqual(stable.ownerGroups[1].accounts.map(item => item.id), ['Account_301', 'Account_302']);
+
   const originalRead = platform.read.bind(platform);
   platform.read = async choice => {
-    if (choice.owner === '示例采购人') throw new Error('模拟网络失败');
+    if (choice.owner === '其他采购人') throw new Error('模拟网络失败');
     return originalRead(choice);
   };
   const degraded = await desk.state(true);
-  assert.equal(degraded.owner, '其他采购人');
-  assert.deepEqual(degraded.accounts.map(item => item.id), ['Account_301', 'Account_302']);
-  assert.equal(degraded.ownerGroups[1].owner, '示例采购人');
+  assert.equal(degraded.owner, '示例采购人');
+  assert.deepEqual(degraded.accounts.map(item => item.id), ['Account_901', 'Account_902']);
+  assert.equal(degraded.ownerGroups[1].owner, '其他采购人');
   assert.match(degraded.ownerGroups[1].error, /暂时无法读取/);
   assert.deepEqual(degraded.ownerGroups[1].accounts, []);
 });
