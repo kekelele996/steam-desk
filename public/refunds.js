@@ -39,6 +39,7 @@ export function createRefunds({root,post,refresh,toast}) {
     <div class="headbar rf-head"><div><h1>退款管理</h1><p>先核对 Steam 订单。打开入口、手动标记都不会提交退款申请。</p></div>
       <div class="rf-head-tools"><button class="secondary-btn" data-rf="history"></button><div data-refund-import></div></div></div>
     <div class="rf-batch" aria-live="polite" hidden></div>
+    <div class="account-group-empty rf-no-positions" hidden><span>暂无采购位。重新关联账号后可查看退款记录。</span><button class="quiet" data-act="settings">配置采购位</button></div>
     <div class="rf-accounts" aria-label="按采购位筛选"></div>
     <div class="rf-warn alert warn" hidden>${icon('info',17)}<span>部分账号未分配采购位或分配了多个采购位。请先为每个账号指定一个采购位。</span><button data-act="settings">Ego 设置</button></div>
     <section class="panel rf-panel" aria-label="游戏退款清单">
@@ -93,9 +94,11 @@ export function createRefunds({root,post,refresh,toast}) {
   function paintBatch() {
     const message=$('.rf-batch');
     message.hidden=!fixed;
-    $('.rf-accounts').hidden=!!fixed;
-    $('.rf-head-tools').hidden=!!fixed?.error;
-    $('.rf-panel').hidden=!!fixed?.error;
+    const empty=!fixed&&!accounts.length;
+    $('.rf-no-positions').hidden=!empty;
+    $('.rf-accounts').hidden=empty||!!fixed;
+    $('.rf-head-tools').hidden=empty||!!fixed?.error;
+    $('.rf-panel').hidden=empty||!!fixed?.error;
     if(!fixed)return;
     const back='<button class="quiet" data-act="refunds">返回完整清单</button>';
     message.classList.toggle('rf-invalid',!!fixed.error);

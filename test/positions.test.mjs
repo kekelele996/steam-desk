@@ -52,6 +52,54 @@ test('新仓库默认只有一个采购位，状态与绑定按动态采购位�
   assert.deepEqual(state.accounts.map(account => account.id), ['Account_001']);
 });
 
+test('最后一个采购位可删除，重启后仍为空，重新绑定账号可找回原退款标记和提交记录', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'steam-desk-positions-empty-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const storage = repository(directory), platform = makePlatform();
+  storage.save({
+    egoProfiles: { pos_1: 'Profile 1' }, reminders: { pos_1: '核对尾号' },
+    journal: [{ id: 'old', account: 'Account_001', appid: '9000603', state: 'confirmed', images: [] }],
+  });
+  const desk = createDesk({ platform, storage });
+  const initial = await desk.state();
+  const item = refundRef(refundAccounts(initial)[0].rows[0]);
+  await desk.refundMark({ revision: initial.revision, items: [item], status: 'pending', source: 'manual' });
+  const reads = platform.reads;
+  const saved = desk.bindings({ revision: initial.revision, positions: [], selectedAccounts: {}, bindings: {}, egoProfiles: {} });
+  assert.deepEqual(saved.ownerConfigs[initial.owner], {
+    positions: [], selectedAccounts: {}, bindings: {}, egoProfiles: {}, reminders: {},
+  });
+  assert.deepEqual((await desk.state()).accounts, []);
+  await assert.rejects(desk.egoLogin({ revision: saved.revision, browser: 'pos_1' }), { status: 400 });
+
+  const restarted = createDesk({ platform, storage: repository(directory) });
+  const state = await restarted.state(true);
+  assert.deepEqual(state.positions, []);
+  assert.deepEqual(state.accounts, []);
+  assert.deepEqual(state.ownerConfigs, saved.ownerConfigs);
+  assert.deepEqual(state.journal, initial.journal);
+  assert.equal(platform.reads, reads, '没有采购位时无需请求平台');
+
+  restarted.bindings({ revision: state.revision, positions: initial.positions, bindings: initial.bindings });
+  const restored = await restarted.state();
+  assert.deepEqual(restored.egoProfiles, { pos_1: '' });
+  assert.deepEqual(restored.reminders, { pos_1: '' });
+  assert.equal(refundAccounts(restored)[0].rows[0].refund.status, 'pending');
+  assert.deepEqual(restored.journal, initial.journal);
+  assert.deepEqual(platform.writes, []);
+});
+
+test('清空采购位后不再等候旧账号尚未返回的同步请求', async () => {
+  const previous = Promise.withResolvers();
+  const desk = createDesk({ platform: { read: () => previous.promise } });
+  const pending = desk.state();
+  desk.bindings({ revision: 1, positions: [], bindings: {} });
+  const current = desk.state();
+  previous.reject(new Error('旧账号同步失败'));
+  await assert.rejects(pending, /旧账号同步失败/);
+  assert.deepEqual((await current).accounts, []);
+});
+
 test('旧三个浏览器配置自动迁移为采购位 A/B/C，并保留绑定、提醒和 Profile', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'steam-desk-positions-legacy-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -186,6 +234,8 @@ test('采购位名称、标识、账号和 Profile 的重复或非法映射整�
   const tooMany = Array.from({ length: 51 }, (_, i) => ({ id: `p_${i}`, name: `采购位 ${i}` }));
   for (const invalid of [
     { positions: [] },
+    { positions: [], accounts: {}, bindings: accounts, profiles: {} },
+    { positions: [], accounts: {}, profiles },
     { positions: tooMany },
     { positions: [{ id: '__proto__', name: '坏标识' }] },
     { positions: [{ id: 'p.1', name: '坏标识' }] },
@@ -204,6 +254,7 @@ test('采购位名称、标识、账号和 Profile 的重复或非法映射整�
   ]) {
     assert.throws(() => attempt(invalid), error => error.status === 400);
   }
+  assert.throws(() => desk.bindings({ revision: saved.revision, bindings: {} }), { status: 400 });
   assert.throws(() => attempt({
     revision: saved.revision - 1,
     positions: [...positions, { id: 'p3', name: '三号' }],
@@ -396,4 +447,13 @@ test('本机 HTTP 接口保存并回读动态采购位，不泄露平台敏感�
   const unchanged = await call('/api/state');
   assert.equal(unchanged.body.revision, saved.body.revision);
   assert.deepEqual(unchanged.body.positions, positions);
+
+  const cleared = await call('/api/bindings', {
+    revision: saved.body.revision, positions: [], selectedAccounts: {}, bindings: {}, egoProfiles: {},
+  });
+  assert.equal(cleared.status, 200);
+  const empty = await call('/api/state?refresh=1');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body.accounts, []);
+  assert.equal(empty.body.ownerGroups[0].configuredCount, 0);
 });

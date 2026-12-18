@@ -35,12 +35,18 @@ export const icon=(name,size=18)=>`<svg class="icon" width="${size}" height="${s
 export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 export const legacyPositionNames=Object.freeze({safari:'采购位 A',chrome:'采购位 B',ego:'采购位 C'});
 export const positionList=data=>{
-  const positions=Array.isArray(data?.positions)
-    ? data.positions.filter(item=>item&&typeof item.id==='string') : [];
-  if(positions.length)return positions.map((item,index)=>({id:item.id,name:String(item.name||`采购位 ${index+1}`)}));
+  if(Array.isArray(data?.positions))return data.positions.filter(item=>item&&typeof item.id==='string')
+    .map((item,index)=>({id:item.id,name:String(item.name||`采购位 ${index+1}`)}));
   const bindings=data?.bindings&&typeof data.bindings==='object'&&!Array.isArray(data.bindings)?data.bindings:{};
   return Object.keys(bindings).map((id,index)=>({id,name:legacyPositionNames[id]||`采购位 ${index+1}`}));
 };
+export function accountDisplayGroups(data){
+  const groups=Array.isArray(data.ownerGroups)&&data.ownerGroups.length?data.ownerGroups:[{
+    owner:data.owner,active:true,positions:positionList(data),bindings:data.bindings,accounts:data.accounts,
+  }];
+  // 清空的分组只留在设置里。读取失败的分组仍需显示错误提示。
+  return groups.filter(group=>group.accounts?.length||group.error);
+}
 export const positionName=(data,id,fallback='')=>{
   if(!id)return fallback;
   return positionList(data).find(item=>item.id===id)?.name||legacyPositionNames[id]||fallback||id;
