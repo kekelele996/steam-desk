@@ -35,9 +35,8 @@ export const icon=(name,size=18)=>`<svg class="icon" width="${size}" height="${s
 export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 export const legacyPositionNames=Object.freeze({safari:'采购位 A',chrome:'采购位 B',ego:'采购位 C'});
 export const positionList=data=>{
-  const positions=Array.isArray(data?.positions)
-    ? data.positions.filter(item=>item&&typeof item.id==='string') : [];
-  if(positions.length)return positions.map((item,index)=>({id:item.id,name:String(item.name||`采购位 ${index+1}`)}));
+  if(Array.isArray(data?.positions))return data.positions.filter(item=>item&&typeof item.id==='string')
+    .map((item,index)=>({id:item.id,name:String(item.name||`采购位 ${index+1}`)}));
   const bindings=data?.bindings&&typeof data.bindings==='object'&&!Array.isArray(data.bindings)?data.bindings:{};
   return Object.keys(bindings).map((id,index)=>({id,name:legacyPositionNames[id]||`采购位 ${index+1}`}));
 };

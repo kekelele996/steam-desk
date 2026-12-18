@@ -352,6 +352,32 @@ test('多采购人配置独立持久化，切回后保留采购位、账号、Pr
   assert.deepEqual(reloaded.ownerConfigs['其他采购人'].egoProfiles, configs['其他采购人'].profiles);
 });
 
+test('清空一位采购人的全部采购位不影响其他人，切换后空分组保留原顺序', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'steam-desk-empty-group-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'desk.json'), JSON.stringify({ bindings: firstSelection, revision: 1, journal: [] }));
+  const platform = makeDirectoryPlatform(), desk = makeDesk(platform, directory);
+  const other = desk.bindings({ revision: 1, owner: '其他采购人', bindings: secondSelection, egoProfiles: { safari: 'Profile 4' } });
+  const cleared = desk.bindings({
+    revision: other.revision, owner: '示例采购人', positions: [], selectedAccounts: {}, bindings: {}, egoProfiles: {},
+  });
+  assert.deepEqual(cleared.ownerConfigs['其他采购人'], other.ownerConfigs['其他采购人']);
+  const empty = await desk.state(true);
+  assert.deepEqual(empty.ownerGroups.map(group => group.active), [true, false]);
+  assert.deepEqual(empty.ownerGroups[0].accounts, []);
+  assert.deepEqual(empty.ownerGroups[1].accounts.map(a => a.id), Object.values(secondSelection));
+
+  const restarted = makeDesk(platform, directory);
+  restarted.bindings({ revision: empty.revision, owner: '其他采购人' });
+  const switched = await restarted.state(true);
+  assert.deepEqual(switched.ownerGroups.map(group => group.owner), ['示例采购人', '其他采购人']);
+  assert.deepEqual(switched.ownerGroups.map(group => group.active), [false, true]);
+  assert.equal(switched.ownerGroups[0].configuredCount, 0);
+  assert.deepEqual(switched.bindings, secondSelection);
+  assert.equal(switched.egoProfiles.safari, 'Profile 4');
+  assert.deepEqual(platform.calls, [['read', '其他采购人'], ['read', '其他采购人']]);
+});
+
 test('待核实记录按账号隔离，同一 AppID 在其他账号下不会误拦截', async () => {
   const platform = makeDirectoryPlatform();
   const storage = repository();

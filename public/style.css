@@ -69,7 +69,8 @@ nav button[aria-current=page]::after{content:"";position:absolute;bottom:0;left:
 .account-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(270px,1fr))}
 .account-grid[data-count="1"]{grid-template-columns:minmax(0,520px)}
 .account-group:not(.current) .profile{background:#fbfcfc}
-.account-group-empty{color:var(--muted);font-size:.88rem;padding:12px 14px;border:1px dashed var(--line);border-radius:10px}
+.account-group-empty{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--paper);color:var(--muted);font-size:.92rem;padding:15px 18px;border:1px dashed #c5d6ce;border-radius:10px}
+.account-group-empty .quiet{color:var(--green);font-weight:600}
 .loading{grid-template-columns:repeat(3,minmax(0,1fr))}
 .profile{justify-content:flex-start;text-align:left;gap:13px;border-radius:14px;box-shadow:0 1px 2px #18382a04;border:1px solid var(--line);padding:17px 21px 17px 17px;background:var(--paper);min-width:0;position:relative}
 .profile:hover{border-color:#8dbaaa;background:#fbfefd}
@@ -285,6 +286,10 @@ dialog.settings{width:min(780px,calc(100% - 30px))}
 .ego-login{min-height:38px;font-size:.84rem;color:var(--green);padding:0 8px}
 .ego-position-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;padding:13px 0 2px}
 .ego-position-actions .quiet{color:var(--green);font-weight:600}
+.ego-position-actions .hint{margin:0}
+.ego-position-actions .clear-positions{margin-left:auto;color:var(--bad);font-weight:500}
+.position-empty{margin-top:12px;padding:14px;border:1px dashed #c5d6ce;border-radius:11px;background:var(--field);font-size:.9rem;line-height:1.6;color:var(--muted)}
+.position-empty strong{display:block;color:var(--ink);margin-bottom:3px}
 .modal-body .summary-line{gap:9px}
 .summary-line>b{margin-left:auto}
 .store-game{font-weight:600;font-size:1.1rem;margin:16px 0}
