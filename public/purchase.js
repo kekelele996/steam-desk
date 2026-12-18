@@ -14,7 +14,7 @@ export function ongoing(account) {
   return account.games.filter(g=>['QUEUED','DOWNLOADING'].includes(g.status));
 }
 export function quickBlock(account, game, browser, hasPending, staged) {
-  if (!browser) return '请先关联浏览器';
+  if (!browser) return '请先分配采购位';
   if (!account.ready || account.disabled) return '请先核对账号绑定';
   if (hasPending) return '还有提交待核实';
   if (!game) return '没有待购游戏';

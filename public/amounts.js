@@ -21,8 +21,12 @@ export function orderAmounts(games,scans,typed) {
   const possible=multi && lines.length ? unique(scans.flatMap(s=>(s.amounts||[]).filter(n=>!s.lines?.some(l=>l.amount===n)))) : candidates;
   const options=cny ? (finals.length?finals:possible) : [];
   const auto=options.length===1 ? options[0]:null;
-  const totalMatches=multi && cny && (typed??auto)===expected && options.every(v=>v===expected);
-  return {options,auto,expected,typed,currency,totalMatches,explicit:finals.length>0,lines,forItem};
+  const completeLines=multi && lines.length>0 && lines.every(l=>games.some(g=>g.appid===l.appid)) &&
+    games.every(g=>forItem(g.appid).length===1&&forItem(g.appid)[0]>0);
+  const lineTotal=completeLines ? games.reduce((sum,g)=>sum+forItem(g.appid)[0],0):null;
+  const lineMismatch=multi && auto!==null && lineTotal!==null && lineTotal!==auto;
+  const totalMatches=multi && cny && (typed??auto)===expected && options.every(v=>v===expected) && !lineMismatch;
+  return {options,auto,expected,typed,currency,totalMatches,explicit:finals.length>0,lines,forItem,lineTotal,lineMismatch};
 }
 export function compareAmounts(games,d) {
   const scans=d.photos.flatMap(p=>p.scan?[p.scan]:[]);
@@ -36,7 +40,7 @@ export function compareAmounts(games,d) {
     return {g,scanned,recorded,ambiguous:matches.length>1};
   });
   const parts=entries.map(e=>e.scanned);
-  const canFill=pairable(games) && !d.compareOnly && r.explicit && auto!==r.expected && parts.every(p=>p>0 && p<=2000) &&
+  const canFill=pairable(games) && !d.compareOnly && r.explicit && auto!==r.expected && !r.lineMismatch && parts.every(p=>p>0 && p<=2000) &&
     lines.every(l=>games.some(g=>g.appid===l.appid)) && parts.reduce((sum,n)=>sum+n,0)===auto;
   return {...r,entries,canFill,parts};
 }
@@ -54,6 +58,7 @@ export function compareView(games,d,compact=false) {
   const summary=value!==null&&!(multi&&value===expected)?`<div class="delta-head"><span>页面${multi?'合计':'参考价'} <b>${cash(expected,currency)}</b></span><span>${auto!==null?(r.explicit?'结算':'截图'):'填写'} <b>${cash(value,currency)}</b></span><strong>${difference(value,expected,currency)}</strong></div>`:'';
   let issues=[];
   if(r.options.length>1)issues.push('截图中有多个金额，请确认最终结算金额。');
+  if(r.lineMismatch)issues.push(`截图逐款合计 ${cash(r.lineTotal,currency)}，与结算总额 ${cash(auto,currency)} 不一致，请核对。`);
   if(auto!==null && typed!==null && typed!==auto)issues.push(`填写金额 ${cash(typed,currency)} 与截图 ${cash(auto,currency)} 不同。`);
   for(const {g,scanned,recorded,ambiguous} of entries){
     const label=`《${g.name}》`;

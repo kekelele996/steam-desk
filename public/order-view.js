@@ -1,4 +1,4 @@
-import {icon,esc,price,cash,browserArt,browsers,suffix,alertBox,artwork} from './ui.js';
+import {icon,esc,price,cash,browserArt,positionName,suffix,alertBox,artwork,deltaText,priceDelta,scanActions} from './ui.js';
 import {reminder,selectionSummary,identity} from './batch.js';
 import {orderStep} from './order-rules.js';
 import {convert,MAX_ITEMS} from './purchase.js';
@@ -25,7 +25,7 @@ export function orderStatus(data,a,b){
   const conflict=orderConflict(a,b.games,detail,proof);
   const pending=data.journal.some(e=>e.state==='pending'&&ids.includes(e.appid));
   const split=d.amount||d.edits.size?orderSplit(d.parts,d.amount):'';
-  const error=stale?'清单价格、归属或浏览器设置变了，请重选并核对。':pending?'订单中有待核实记录，请先查看提交记录。':
+  const error=stale?'清单价格、归属或 Ego 设置变了，请重选并核对。':pending?'订单中有待核实记录，请先查看提交记录。':
     d.error||conflict||(valid && !split?step.blocked:'');
   const count=b.games.length-step.done.length;
   const matched=matchedGames(a,detail);
@@ -48,11 +48,19 @@ export function pricingMessage(d,games,s){
   if(d.loading)return '<p class="scan-text">正在本机识别…</p>';
   if(s.error)return alertBox(s.error,'danger');
   if(!s.valid)return '';
-  const {bill,receipt}=orderPrices(games,s.detail,s.proof);
+  const {bill,receipt,prices,lineTotal,lineMismatch}=orderPrices(games,s.detail,s.proof);
   const total=convert(d.amount),notes=[];
+  const settled=total!==null&&total!==bill.expected&&bill.auto===total&&!lineMismatch&&
+    games.every((g,i)=>bill.forItem(g.appid).length===1&&bill.forItem(g.appid)[0]===prices[i]&&
+      (d.parts?.[i]===undefined||convert(d.parts[i])===prices[i]));
   if(bill.options.length>1)notes.push('明细图有多个结算总额，请核实订单。');
   if(bill.auto!==null&&receipt.auto!==null&&bill.auto!==receipt.auto)notes.push(`明细图合计 ${cash(bill.auto)}，购买确认页 ${cash(receipt.auto)}，请核对两张图是否出自同一笔订单。`);
-  if(total!==null&&total!==bill.expected)notes.push(`页面合计 ${cash(bill.expected)}，${s.proof?'实付':'结算'} ${cash(total)}，${difference(total,bill.expected)}。`);
+  if(lineMismatch)notes.push(lineTotal===null
+    ? `截图逐款金额未完整识别，无法与最终结算 ${cash(total)} 对账，请核对或手动修正分款金额。`
+    : `截图逐款合计 ${cash(lineTotal)}，与最终结算 ${cash(total)} 不一致，未自动套用逐款识别价，请核对或手动修正分款金额。`);
+  if(total!==null&&total!==bill.expected)notes.push(settled
+    ? `已按最终结算价更新 ${games.length} 款实付，逐款合计 ${cash(total)} 与最终结算一致；页面参考合计 ${cash(bill.expected)}，${difference(total,bill.expected)}。`
+    : `页面合计 ${cash(bill.expected)}，${s.proof?'实付':'结算'} ${cash(total)}，${difference(total,bill.expected)}。`);
   if(!s.proof && d.touched && bill.auto!==null && total!==null && total!==bill.auto)notes.push(`填写金额与明细图合计 ${cash(bill.auto)} 不同。`);
   if(s.split)notes.push(s.split);
   return notes.length?alertBox(notes.join(' ')):'';
@@ -61,12 +69,16 @@ const pad=n=>String(n).padStart(2,'0');
 export function orderPanel(data,a,b,s){
   const d=b.order,locked=!!(d.run||d.complete),{step,proof,valid,count}=s;
   const done=step.done.length, chosen=b.games.length;
+  const referenceTotal=b.games.reduce((sum,g)=>sum+g.price,0),paidTotal=convert(d.amount);
   const heading=`<div class="batch-heading"><h2>已选 ${chosen} 款</h2>${chosen?`<span>页面合计 <b>${selectionSummary(b.games)}</b></span>`:''}${!d.run?`<button class="quiet" data-act="reset-batch" ${d.loading?'disabled':''}>${d.complete?'完成':'清空'}</button>`:''}</div>`;
   const items=b.games.map((g,i)=>{
     const current=s.current[i]||g,registered=step.done.includes(g.appid);
     const state=registered?'已登记':current.mode==='append'?'待补图':d.run?'待登记':'';
-    return `<div class="order-line${registered?' recorded':''}">${artwork(g)}<div><strong title="${esc(g.name)}">${esc(g.name)}</strong><small>第 ${pad(g.step)} 款 · ${price(g)}${state?`<em>${state}</em>`:''}</small></div>
-      ${locked||current.paid!==null?`<b>${cash(current.paid??convert(d.parts[i]))}</b>`:`<label class="part-input"><span>¥</span><input data-order-part="${i}" data-part="${i}" aria-label="${esc(g.name)} 实付" value="${esc(d.parts[i])}" ${d.fixedPrices||d.loading?'readonly':''} maxlength="10" inputmode="decimal" autocomplete="off"></label>`}
+    const paid=current.paid!==null?current.paid:convert(d.parts[i]);
+    const changed=Number.isSafeInteger(paid)&&paid!==g.price;
+    const delta=priceDelta(paid,g.price,g.currency);
+    return `<div class="order-line${registered?' recorded':''}">${artwork(g)}<div><strong title="${esc(g.name)}">${esc(g.name)}</strong><small>第 ${pad(g.step)} 款 · 参考 ${price(g)} <span data-order-delta="${i}">${delta}</span>${state?`<em>${state}</em>`:''}</small></div>
+      ${locked||current.paid!==null?`<b class="${changed?'different':''}">${cash(current.paid??convert(d.parts[i]))}</b>`:`<label class="part-input${changed?' changed':''}"><span>¥</span><input data-order-part="${i}" data-part="${i}" aria-label="${esc(g.name)} 实付" value="${esc(d.parts[i])}" ${d.fixedPrices||d.loading?'readonly':''} maxlength="10" inputmode="decimal" autocomplete="off"></label>`}
       ${locked?'':`<button class="icon-btn" data-act="pick" data-id="${g.appid}" aria-label="移除 ${esc(g.name)}" ${d.loading?'disabled':''}>${icon('close',15)}</button>`}</div>`;
   }).join('');
   let footer='';
@@ -83,10 +95,11 @@ export function orderPanel(data,a,b,s){
       <div id="formError" role="alert">${d.lastIssue&&!s.error?alertBox(d.lastIssue,'danger'):''}</div><button class="primary full" id="reviewButton" data-act="order-review" disabled>${icon('shield',18)}${s.error?'请先核对订单信息':!s.detail?'请先添加游戏明细':!proof?'请添加购买确认凭证':`核对并登记 ${count} 款`}${icon('arrow',17)}</button>`;
   }
   return `<section class="batch-detail order-detail">${heading}
-    <div class="batch-account">${browserArt(b.browser,29)}${suffix(a.username)}<span>· ${esc(a.id.slice(-3))}</span><b>${esc(browsers[b.browser])}</b></div>${reminder(data,b.browser,!locked)}
+    <div class="batch-account">${browserArt(b.browser,29)}${suffix(a.username)}<span>· ${esc(a.id.slice(-3))}</span><b>${esc(positionName(data,b.browser,'未分配'))}</b></div>${reminder(data,b.browser,!locked)}
     <div class="order-pics">${photoSlots(d)}</div>
+    <div class="order-scan-tools">${scanActions(d)}</div>
     ${chosen?`<div class="order-lines${locked?' locked':''}">${items}</div>`:''}
-    ${valid?`<div class="money"><label for="amount">${proof?'订单实付总额':'结算金额'}</label><div class="amount-input"><span>¥</span><input id="amount" value="${esc(d.amount)}" maxlength="10" placeholder="识别或填写" inputmode="decimal" autocomplete="off" ${proof||locked?'readonly':''}></div></div>`:''}
+    ${valid?`<div class="money"><label for="amount">${proof?'订单实付总额':'结算金额'}${paidTotal!==null&&paidTotal!==referenceTotal?` <span class="price-change ${paidTotal<referenceTotal?'down':'up'}">比参考合计${esc(deltaText(paidTotal,referenceTotal))}</span>`:''}</label><div class="amount-input${paidTotal!==null&&paidTotal!==referenceTotal?' changed':''}"><span>¥</span><input id="amount" value="${esc(d.amount)}" maxlength="10" placeholder="识别或填写" inputmode="decimal" autocomplete="off" ${proof||locked?'readonly':''}></div></div>`:''}
     <div id="scanNote" aria-live="polite">${pricingMessage(d,b.games,s)}</div>${footer}</section>`;
 }
 function distinctAccountButton(data,a,d){
@@ -96,8 +109,8 @@ function distinctAccountButton(data,a,d){
   return `<button class="secondary-btn full" data-act="move-order" data-id="${esc(other.id)}">转到 ${esc(other.username)} 核对 ${icon('arrow',16)}</button>`;
 }
 export function confirmationView(data,a,b,d,report){
-  const rows=report.items.map(({game:g,amount})=>`<div class="verify-line"><span>${pad(g.step)}</span><strong>${esc(g.name)}</strong><small>${report.done.includes(g.appid)?'已登记 · 跳过':g.mode==='append'?'补图':'待登记'}</small><b>${cash(amount)}</b></div>`).join('');
-  return `${identity(a,b)}${reminder(data,b,false)}<div class="verify-list">${rows}</div>
+  const rows=report.items.map(({game:g,amount})=>`<div class="verify-line"><span>${pad(g.step)}</span><strong>${esc(g.name)}</strong><small>${report.done.includes(g.appid)?'已登记 · 跳过':g.mode==='append'?'补图':'待登记'}</small><b>${cash(amount)}${amount!==g.price?`<small class="price-change ${amount<g.price?'down':'up'}">${esc(deltaText(amount,g.price,g.currency))}</small>`:''}</b></div>`).join('');
+  return `${identity(a,b,data)}${reminder(data,b,false)}<div class="verify-list">${rows}</div>
     <dl><div><dt>订单实付总额</dt><dd class="large-money">${cash(report.total)}</dd></div></dl>
     <h3>共用凭证 · 仅上传第 2 张</h3><div class="proof-check"><img src="${d.photos[1].data}" alt="购买确认凭证"></div>
     <p class="hint">按清单逐款登记，收到平台回执后立即继续，无需等待下载。请保持当前页在前台，可随时暂停。${data.localTest?'仅演示，不会写入原平台。':'不会发起付款。'}</p>

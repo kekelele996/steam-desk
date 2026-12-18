@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { BROWSERS } from '../lib/platform.mjs';
 import { available, ongoing, orderHint, pairable, quickBlock, splitCheck } from '../public/purchase.js';
-import { makePlatform } from './platform-fixture.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 const waiting = (step, price = 2000) => ({
   step, price, appid:String(700000 + step), name:`测试游戏 ${step}`, status:'WAIT_BUY',
@@ -69,7 +68,7 @@ test('快捷打开会拦截草稿、未核实、未绑定、顺序异常和在�
   const a = {ready:true, next:game.appid, games:[game, next]};
   assert.equal(quickBlock(a, game, 'safari', false, false), '');
   for (const [args, reason] of [
-    [[a, game, ''], /浏览器/], [[{...a, ready:false}, game, 'safari'], /账号/],
+    [[a, game, ''], /采购位/], [[{...a, ready:false}, game, 'safari'], /账号/],
     [[{...a, disabled:'账号已变更'}, game, 'safari'], /账号/],
     [[a, game, 'safari', true], /待核实/], [[a, game, 'safari', false, true], /草稿/],
     [[a, null, 'safari'], /没有待购/], [[a, next, 'safari'], /下一款/],
@@ -84,7 +83,7 @@ test('快捷打开会拦截草稿、未核实、未绑定、顺序异常和在�
 
 // 每次用独立的内存平台、记录和启动替身。打开动作仅记录目标程序和 URL。
 async function setup({fail = [], recognize} = {}) {
-  const platform = makePlatform(), storage = repository(), launches = [];
+  const platform = makePlatform(), storage = seedLegacyPositions(repository()), launches = [];
   const raw = platform.data.accounts;
   for (const account of raw) {
     for (const game of account.games) {
@@ -92,10 +91,13 @@ async function setup({fail = [], recognize} = {}) {
     }
   }
   const browsers = ['safari', 'chrome', 'ego'];
-  storage.save({bindings:Object.fromEntries(browsers.map((browser, i) => [browser, raw[i].account_id]))});
-  const desk = createDesk({platform, storage, recognize, launch:async (bundle, urls) => {
-    launches.push([bundle, urls]);
-    if (fail.some(browser => BROWSERS[browser].bundle === bundle)) throw new Error('模拟程序未安装');
+  storage.save({
+    bindings:Object.fromEntries(browsers.map((browser, i) => [browser, raw[i].account_id])),
+    egoProfiles:{safari:'Profile 4',chrome:'Profile 5',ego:'Profile 6'},
+  });
+  const desk = createDesk({platform, storage, recognize, launch:async (browser, urls) => {
+    launches.push([browser, urls]);
+    if (fail.includes(browser)) throw new Error('模拟采购位启动失败');
   }});
   const state = await desk.state();
   const items = browsers.map(browser => {
@@ -120,9 +122,9 @@ test('三个账号各开下一款，只读取一次最新状态，忽略传入�
   assert.deepEqual(await desk.quickOpen({...input, items}), {ok:true, count:3, failed:[]});
   assert.equal(platform.reads, before + 1);
   assert.deepEqual(launches, [
-    [BROWSERS.ego.bundle, ['https://store.steampowered.com/app/9000322/']],
-    [BROWSERS.chrome.bundle, ['https://store.steampowered.com/app/9000911/']],
-    [BROWSERS.safari.bundle, ['https://store.steampowered.com/app/1701330/']],
+    ['ego', ['https://store.steampowered.com/app/9000322/']],
+    ['chrome', ['https://store.steampowered.com/app/9000911/']],
+    ['safari', ['https://store.steampowered.com/app/1701330/']],
   ]);
   assert.deepEqual(platform.writes, []);
 });
@@ -146,7 +148,7 @@ test('只勾选两个账号时不连带第三个，未选账号的在途状态�
   raw[0].games[3].status = 'QUEUED';
   const result = await desk.quickOpen({...input, items:input.items.slice(1)});
   assert.deepEqual(result, {ok:true, count:2, failed:[]});
-  assert.deepEqual(launches.map(([bundle]) => bundle), [BROWSERS.chrome.bundle, BROWSERS.ego.bundle]);
+  assert.deepEqual(launches.map(([browser]) => browser), ['chrome', 'ego']);
   assert.deepEqual(platform.writes, []);
 });
 
@@ -154,8 +156,8 @@ test('平台复核期间若另一窗口改了浏览器绑定，旧请求不会�
   const {desk, platform, launches, input, storage} = await setup();
   const {bindings, revision} = storage.get();
   const pending = desk.quickOpen(input);
-  desk.bindings({revision, bindings:{...bindings, ego:bindings.safari}});
-  await assert.rejects(pending, /浏览器设置已变化/);
+  desk.bindings({revision, bindings:{...bindings, safari:bindings.chrome, chrome:bindings.safari}});
+  await assert.rejects(pending, /Ego 设置已变化/);
   assert.deepEqual(launches, []);
   assert.deepEqual(platform.writes, []);
 });
@@ -181,9 +183,22 @@ test('程序启动失败时返回失败的浏览器及实际打开数量，不�
   for (const fail of [['chrome'], ['safari', 'ego'], ['safari', 'chrome', 'ego']]) {
     const {desk, launches, input, platform} = await setup({fail});
     assert.deepEqual(await desk.quickOpen(input), {ok:false, failed:fail, count:3-fail.length});
-    assert.deepEqual(launches.map(([bundle]) => bundle), input.items.map(i => BROWSERS[i.browser].bundle));
+    assert.deepEqual(launches.map(([browser]) => browser), input.items.map(i => i.browser));
     assert.deepEqual(platform.writes, []);
   }
+});
+
+test('手动续期只为已保存的采购位打开 Steam 登录页，旧版本、无效槽位和未配置 Profile 都拒绝', async () => {
+  const { desk, launches, input, storage, platform } = await setup();
+  assert.deepEqual(await desk.egoLogin({ revision: input.revision, browser: 'chrome' }), { ok: true });
+  assert.deepEqual(launches, [['chrome', ['https://store.steampowered.com/login/']]]);
+  await assert.rejects(desk.egoLogin({ revision: input.revision - 1, browser: 'chrome' }), { status: 409 });
+  await assert.rejects(desk.egoLogin({ revision: input.revision, browser: 'other' }), { status: 400 });
+  storage.save({ egoProfiles: { ...storage.get().egoProfiles, ego: '' } });
+  await assert.rejects(desk.egoLogin({ revision: input.revision, browser: 'ego' }),
+    error => error.status === 409 && error.code === 'ego-profile');
+  assert.equal(launches.length, 1);
+  assert.deepEqual(platform.writes, []);
 });
 
 test('购买提醒变化后，旧页面不能打开商店或核对单款，旧票据也不能通过更新请求版本继续提交', async () => {

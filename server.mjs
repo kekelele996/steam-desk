@@ -1,20 +1,21 @@
 import {createServer} from 'node:http';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 import {createDesk, repository} from './lib/desk.mjs';
 import {livePlatform, check, DeskError} from './lib/platform.mjs';
+import {listEgoProfiles as readEgoProfiles, makeEgoLauncher} from './lib/ego.mjs';
 import {recognize} from './ocr/index.mjs';
 import {cover} from './lib/covers.mjs';
 
-const run=promisify(execFile);
 const root=fileURLToPath(new URL('./',import.meta.url));
-const routes=['/api/scan','/api/store','/api/stores','/api/quickOpen','/api/review','/api/submit','/api/pairReview','/api/pairSubmit','/api/orderReview','/api/orderSubmit','/api/bindings','/api/reminders','/api/release'];
+const routes=['/api/scan','/api/store','/api/stores','/api/quickOpen','/api/review','/api/submit','/api/pairReview','/api/pairSubmit','/api/orderReview','/api/orderSubmit','/api/bindings','/api/reminders','/api/release',
+  '/api/refundMark','/api/refundOpen','/api/refundHistory','/api/egoLogin'];
 const files={
   'index.html':'text/html','app.js':'text/javascript','ui.js':'text/javascript','batch.js':'text/javascript',
   'order-check.js':'text/javascript','order-view.js':'text/javascript','order-rules.js':'text/javascript','order.css':'text/css',
+  'refunds.js':'text/javascript','refund-model.js':'text/javascript','refunds.css':'text/css',
+  'refund-history.js':'text/javascript','refund-import.js':'text/javascript',
   'amounts.js':'text/javascript','purchase.js':'text/javascript','style.css':'text/css','batch.css':'text/css',
   'icon.svg':'image/svg+xml','chrome.png':'image/png','ego.png':'image/png','safari.png':'image/png',
 };
@@ -32,11 +33,7 @@ async function body(req) {
     return input;
   } catch { throw new DeskError('本次资料格式不正确，请重新核对。',400); }
 }
-async function launch(bundle,url) {
-  try { await run('/usr/bin/open',['-b',bundle,...[url].flat()],{timeout:6500}); }
-  catch { throw new DeskError('无法启动对应浏览器，请确认已安装并检查浏览器设置。',503); }
-}
-export function makeServer({desk,art=cover,localTest=false}) {
+export function makeServer({desk,art=cover,localTest=false,listEgoProfiles=readEgoProfiles}) {
   let knownIDs=new Set();
   return createServer(async(req,res)=>{
     const local=`127.0.0.1:${req.socket.localPort}`;
@@ -54,6 +51,9 @@ export function makeServer({desk,art=cover,localTest=false}) {
       const {pathname:path,searchParams}=new URL(req.url,`http://${local}`);
       if (req.method==='GET') {
         if(path==='/health') return send(200,{service:localTest?'steam-desk-test':'steam-desk'});
+        if(path==='/api/egoProfiles') return send(200,{profiles:await listEgoProfiles()});
+        if(path==='/api/platformOwners') return send(200,await desk.platformOwners());
+        if(path==='/api/platformAccounts') return send(200,await desk.platformAccounts(searchParams.get('owner')));
         if (path==='/api/state') {
           const data=await desk.state(searchParams.has('refresh'));
           knownIDs=new Set(data.accounts.flatMap(a=>a.games.map(g=>g.appid)));
@@ -87,7 +87,8 @@ export function makeServer({desk,art=cover,localTest=false}) {
   });
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const desk=createDesk({platform:livePlatform(),storage:repository(resolve(root,'.local')),recognize,launch});
+  const storage=repository(resolve(root,'.local'));
+  const desk=createDesk({platform:livePlatform(),storage,recognize,launch:makeEgoLauncher(storage)});
   const server=makeServer({desk});
   server.listen(17658,'127.0.0.1',()=>console.log('游戏采购台已启动 http://127.0.0.1:17658/'));
   for(const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>server.close());

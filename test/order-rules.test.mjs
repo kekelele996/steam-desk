@@ -18,7 +18,7 @@ function order(prices = six) {
       payment_proof_url: proof ? `https://proof.example.invalid/${g.appid}.png` : '' });
   };
   function snapshot(indices = prices.map((_, i) => i)) {
-    const [account, other] = normalize(raw).accounts;
+    const [account, other] = normalize(raw, { selectedAccounts: { pos_1: 'Account_001', pos_2: 'Account_002' } }).accounts;
     const entries = indices.map(i => ({ game: account.games[i], amount: Math.round(prices[i] * 100) }));
     return { account, other, entries };
   }

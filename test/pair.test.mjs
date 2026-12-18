@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 // 两张合成像素图。平台、OCR、时钟和持久化均为内存替身。
 const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const other='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 
 async function setup({text='实付 21 元', available=true, prepare=()=>{}}={}) {
-  const platform=makePlatform(), storage=repository();
+  const platform=makePlatform(), storage=seedLegacyPositions(repository());
   const rows=platform.data.accounts[0].games;
   rows[0].live_price=6;
   rows[1].live_price=15;
@@ -31,7 +31,7 @@ test('合买仅核对一次，凭证共用，分项按分登记，写前持久�
   const {platform,storage,desk,input,writes}=s;
   const report=await desk.pairReview(input);
   assert.equal(report.total,2100);
-  assert.equal(report.browser,'Safari');
+  assert.equal(report.browser,'采购位 A');
   assert.equal(report.username,input.username);
   assert.deepEqual(report.warnings,[]);
   assert.deepEqual(report.items.map(x=>[x.game.appid,x.amount]),[['1701330',600],['9000602',1500]]);

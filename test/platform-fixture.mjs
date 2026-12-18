@@ -1,5 +1,25 @@
 // 内存中的合成采购平台，每次调用 makePlatform 都得到独立数据。
 const initialTime = '2026-12-01 10:00:00';
+export const legacySelected = Object.freeze({
+  safari: 'Account_001', chrome: 'Account_002', ego: 'Account_003',
+});
+
+export function seedLegacyPositions(storage, selected = legacySelected) {
+  const current = storage.get();
+  if (current.positions.length !== 1 || current.positions[0].id !== 'pos_1') return storage;
+  const names = { safari: '采购位 A', chrome: '采购位 B', ego: '采购位 C' };
+  const positions = Object.keys(selected).map((id, index) => ({
+    id, name: names[id] || `采购位 ${index + 1}`,
+  }));
+  storage.save({
+    positions,
+    selectedAccounts: { ...selected },
+    bindings: { ...selected },
+    egoProfiles: Object.fromEntries(positions.map(({ id }) => [id, current.egoProfiles?.[id] || ''])),
+    reminders: Object.fromEntries(positions.map(({ id }) => [id, current.reminders?.[id] || ''])),
+  });
+  return storage;
+}
 
 function proofUrl(appid, index) {
   return `https://proof.example.invalid/${appid}/sample-${index}.png`;

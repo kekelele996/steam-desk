@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 // 在导入阶段拦住监听操作，即使入口判断意外失效也不会占用正式服务端口。
 async function importServer() {
@@ -28,8 +28,9 @@ const privateData = /MOCK-PRIVATE|proof\.example\.invalid|payment_proof_url|paym
 
 // 只与临时本机服务通话，模拟平台、封面、文字识别及打开商店的动作。
 async function withServer(platform, exercise, directory) {
+  const storage = seedLegacyPositions(repository(directory));
   const desk = createDesk({
-    platform, storage: repository(directory),
+    platform, storage,
     recognize: async buffer => {
       assert.equal(buffer.toString('base64'), image.split(',')[1]);
       return { available: true, text: 'MOCK-PRIVATE 订单信息\ndeskuser4100\nAppID: 1701330\nSokobond Express\n实付 ￥20.30' };

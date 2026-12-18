@@ -1,4 +1,5 @@
 const shapes={
+  refund:'<path d="M7 3 3 7l4 4M3 7h12a6 6 0 0 1 0 12H9M10 11l2.5 3 2.5-3M10 14h5m-2.5 0v3"/>',
   bell:'<path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.5 2.5 0 0 0 4 0M12 2v1"/>',
   edit:'<path d="M15 5l4 4M4 20l4.5-1 12-12a2 2 0 0 0-4-4l-12 12Z"/>',
   launch:'<rect x="3" y="8" width="12" height="13" rx="2"/><path d="M8 5V4a1 1 0 0 1 1-1h10a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1h-2M7 15h4m-2-2v4"/>',
@@ -32,10 +33,40 @@ const shapes={
 };
 export const icon=(name,size=18)=>`<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes[name]||''}</svg>`;
 export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-export const browsers={safari:'Safari',chrome:'Chrome',ego:'Ego Lite'};
-export const browserArt=(b,n=27)=>browsers[b]?`<img class="browser-img" src="/${b}.png" alt="" width="${n}" height="${n}">`:icon('settings',n);
+export const legacyPositionNames=Object.freeze({safari:'采购位 A',chrome:'采购位 B',ego:'采购位 C'});
+export const positionList=data=>{
+  const positions=Array.isArray(data?.positions)
+    ? data.positions.filter(item=>item&&typeof item.id==='string') : [];
+  if(positions.length)return positions.map((item,index)=>({id:item.id,name:String(item.name||`采购位 ${index+1}`)}));
+  const bindings=data?.bindings&&typeof data.bindings==='object'&&!Array.isArray(data.bindings)?data.bindings:{};
+  return Object.keys(bindings).map((id,index)=>({id,name:legacyPositionNames[id]||`采购位 ${index+1}`}));
+};
+export const positionName=(data,id,fallback='')=>{
+  if(!id)return fallback;
+  return positionList(data).find(item=>item.id===id)?.name||legacyPositionNames[id]||fallback||id;
+};
+export const browserArt=(b,n=27)=>b?`<img class="browser-img" src="/ego.png" alt="" width="${n}" height="${n}">`:icon('settings',n);
 export const cash=(v,c='CNY')=>v==null?'—':`${({CNY:'¥',HKD:'HK$',USD:'US$'})[c]||''}${(v/100).toFixed(2)}`;
 export const price=g=>g.price===0?'免费':cash(g.price,g.currency);
+export const deltaText=(actual,reference,currency='CNY')=>{
+  if(!Number.isSafeInteger(actual)||!Number.isSafeInteger(reference))return '';
+  const delta=actual-reference;
+  return delta===0?'一致':`${delta>0?'多':'少'} ${cash(Math.abs(delta),currency)}`;
+};
+export const priceDelta=(actual,reference,currency='CNY',label='')=>{
+  if(!Number.isSafeInteger(actual)||!Number.isSafeInteger(reference)||actual===reference)return '';
+  return `<span class="price-change ${actual<reference?'down':'up'}">${label?`${esc(label)} `:''}${esc(deltaText(actual,reference,currency))}</span>`;
+};
+export function costSummary(g) {
+  const discount=g.discount>0?`<span class="discount">−${esc(g.discount)}%</span>`:'';
+  if(Number.isSafeInteger(g.paid)){
+    const changed=g.paid!==g.price;
+    return `${discount}<span class="cost-stack"><strong class="paid-price">实付 ${cash(g.paid,g.currency)}</strong>${changed?`<small class="price-change ${g.paid<g.price?'down':'up'}">参考 ${price(g)} · ${esc(deltaText(g.paid,g.price,g.currency))}</small>`:''}</span>`;
+  }
+  if(group(g)==='busy')return `${discount}<span class="cost-stack"><strong class="paid-pending">实付待同步</strong><small class="price-change pending">参考 ${price(g)}</small></span>`;
+  return `${discount}<strong>${price(g)}</strong>`;
+}
+export const scanActions=(d,extra='')=>`<span class="scan-actions"><span class="local-scan">${icon('shield',14)} 本机识别</span>${d?.photos?.some(p=>p?.data)?`<button class="retry-scan" data-act="retry-scan" ${d.loading?'disabled':''}>${icon('refresh',13)}${d.loading?'识别中…':'重新识别'}</button>`:''}${extra}</span>`;
 export const suffix=n=>`<span class="username">${esc(n.replace(/\d+$/,''))}<strong>${esc(n.match(/\d+$/)?.[0]||'')}</strong></span>`;
 export const artwork=(g,lazy=true)=>`<img class="art" ${lazy?'loading="lazy"':''} src="/cover/${encodeURIComponent(g.appid)}" width="460" height="215" alt="">`;
 export const statuses={WAIT_BUY:'待购买',NEED_BUY_FIX:'未检测到入库',FAILED:'下载异常',DELISTED_WAIT_KEY:'已停售',QUEUED:'排队中',DOWNLOADING:'下载中',COMPLETED:'已完成',SKIPPED_NON_UNITY:'已跳过 · 非 Unity',SKIPPED_IL2CPP:'已跳过 · IL2CPP'};

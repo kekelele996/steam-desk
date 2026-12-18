@@ -159,3 +159,92 @@ test('跳过划线价、多额、同名、重复标题、跨账号或商品总�
   assert.deepEqual(receiptBreakdown('纸片奇旅 ¥6.90',copies).lines,[]);
   assert.deepEqual(receiptBreakdown('',[]),{lines:[],finals:[],confirmation:false,checkout:false});
 });
+
+test('OCR 账号中的 0/o、1/l 混淆只在唯一匹配已配置账号时归一化', () => {
+  const one = [{ username: 'buyer_10', games: [{ appid: '123', name: '纸片奇旅' }] }];
+  const confused = 'Steam 账户：buyer_1o\n纸片奇旅 ¥6.90\n合计 ¥6.90';
+  assert.deepEqual(parseReceipt(confused, one), {
+    usernames: ['buyer_10'], appids: [], titles: ['123'], amounts: [690],
+  });
+  assert.deepEqual(receiptBreakdown(confused, one), {
+    lines: [{ appid: '123', amount: 690 }], finals: [690], confirmation: false, checkout: false,
+  });
+
+  const oneLetter = [{ username: 'buyer_l0', games: [{ appid: '123', name: '纸片奇旅' }] }];
+  assert.deepEqual(parseReceipt('Steam 账户：buyer_10', oneLetter).usernames, ['buyer_l0']);
+
+  const different = 'Steam 账户：buyer_18\n纸片奇旅 ¥6.90\n合计 ¥6.90';
+  assert.deepEqual(parseReceipt(different, one).usernames, ['buyer_18']);
+  assert.deepEqual(receiptBreakdown(different, one).lines, []);
+
+  const ambiguous = [
+    { username: 'buyer_l1', games: [{ appid: '123', name: '另一款' }] },
+    { username: 'buyer_i1', games: [{ appid: '123', name: '另一款' }] },
+  ];
+  const ambiguousText = 'Steam 账户：buyer_11\n另一款 ¥6.90\n合计 ¥6.90';
+  assert.deepEqual(parseReceipt(ambiguousText, ambiguous).usernames, ['buyer_11']);
+  assert.deepEqual(receiptBreakdown(ambiguousText, ambiguous).lines, []);
+});
+
+test('封面文字和完整标题拆成两行时，仍能提取首款价格并与合计对平', () => {
+  const games = [
+    { appid: '958690', name: 'The Sky Climber', english: 'The Sky Climber' },
+    { appid: '1249010', name: '迷失岛3：宇宙的尘埃', english: 'Isoland 3' },
+    { appid: '1678910', name: 'The Nightmare Journey', english: 'The Nightmare Journey' },
+    { appid: '1982590', name: 'Little Harvest', english: 'Little Harvest' },
+    { appid: '3437170', name: '壶中日月', english: 'Days in a Pot' },
+    { appid: '2404210', name: 'RedRaptor', english: 'RedRaptor' },
+  ];
+  const account = [{ username: 'deskuser4120', games }];
+  const text = `THE SKY ¥11.00
+The Sky Climber
+CLIMBEE
+迷失岛3：宇宙的尘埃 ¥8.10
+迷失岛宇宙的尘埃
+The Nightmare Journey ¥11.00
+Little Harvest ¥15.00
+HARVEST
+壶中日月 ￥13.50
+壶中日月
+RedRaptor ¥8.80
+小计： ¥67.40
+合计： ¥67.40
+支付方式：
+支付宝 （更改）
+Steam 帐户：
+deskuser4120
+我同意《Steam 订户协议》中的条款`;
+  const result = receiptBreakdown(text, account);
+  assert.equal(result.checkout, true);
+  assert.deepEqual(result.lines.map(line => line.amount), [1100, 810, 1100, 1500, 1350, 880]);
+  assert.deepEqual(result.lines.map(line => line.appid), games.map(game => game.appid));
+  assert.deepEqual(result.finals, [6740]);
+  assert.equal(result.lines.reduce((sum, line) => sum + line.amount, 0), 6740);
+});
+
+test('Tesseract 的中文空格、图标噪声和误读的合计标签仍能对账，单独商品价不会冒充总价', () => {
+  const games = [
+    { appid: '958690', name: 'The Sky Climber' },
+    { appid: '1249010', name: '迷失岛3：宇宙的尘埃' },
+    { appid: '1678910', name: 'The Nightmare Journey' },
+    { appid: '1982590', name: 'Little Harvest' },
+    { appid: '3437170', name: '壶中日月' },
+    { appid: '2404210', name: 'RedRaptor' },
+  ];
+  const account = [{ username: 'deskuser4120', games }];
+  const text = `The Sky Climber ¥ 11.00
+迷失 岛 3: 宇宙 的 尘埃 ¥ 8.10
+The Nightmare Journey | | | ¥ 11.00
+Little Harvest | | | ¥ 15.00
+壶 中 日 月 | | | ¥ 13.50
+RedRaptor ¥ 8.80
+小 计 : ¥ 67.40
+ait: ¥ 67.40`;
+  const result = receiptBreakdown(text, account);
+  assert.equal(result.lines.length, 6);
+  assert.deepEqual(result.lines.map(line => line.amount), [1100, 810, 1100, 1500, 1350, 880]);
+  assert.deepEqual(result.finals, [6740]);
+  const onlyProduct = receiptBreakdown('The Sky Climber ¥11.00', account);
+  assert.deepEqual(onlyProduct.lines, [{ appid: '958690', amount: 1100 }]);
+  assert.deepEqual(onlyProduct.finals, []);
+});

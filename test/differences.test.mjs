@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareAmounts, compareView, difference, readAmounts } from '../public/amounts.js';
 import { batchPanel, setForms } from '../public/batch.js';
+import { costSummary } from '../public/ui.js';
 import { receiptWarnings } from '../lib/amount-check.mjs';
-import { createDesk } from '../lib/desk.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { createDesk, repository } from '../lib/desk.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 // 只替换外部服务和图片文字识别。金额提取、核对、确认及回读均走实际代码。
 const images = [
@@ -25,7 +26,7 @@ async function scenario(text, currency = 'CNY') {
   const texts = Array.isArray(text) ? text : [text];
   const files = images.slice(0, texts.length);
   const recognized = new Map(files.map((img, i) => [img.split(',')[1], texts[i]]));
-  const desk = createDesk({platform, recognize:async buffer => {
+  const desk = createDesk({platform, storage:seedLegacyPositions(repository()), recognize:async buffer => {
     const value = recognized.get(buffer.toString('base64'));
     assert.equal(typeof value, 'string');
     return {available:true, text:value};
@@ -328,4 +329,49 @@ test('金额完全一致时不显示成功或差额提示，识别尚未完成�
   assert.deepEqual((await s.desk.pairReview(s.order(d.parts, d.amount))).warnings, []);
   for (const patch of [{conflict:true}, {loading:1}]) assert.equal(compareView(s.pair, {...d, amount:'21.01', ...patch}), '');
   assert.deepEqual(s.writes, []);
+});
+
+test('逐款识别价合计与结算总额不一致时不能视为对账一致', async () => {
+  const s = await scenario('Sokobond Express ¥6.00\nPaper Harbor ¥15.00\nAmber Railway ¥11.90\n实付 ¥33.00');
+  const d = s.draft('33.00');
+  const r = compareAmounts(s.games, d);
+  assert.equal(r.expected, 3300);
+  assert.equal(r.auto, 3300);
+  assert.equal(r.lineTotal, 3290);
+  assert.equal(r.lineMismatch, true);
+  assert.equal(r.totalMatches, false);
+  assert.equal(r.canFill, false);
+  const view = plain(compareView(s.games, d));
+  assert.match(view, /截图逐款合计 ¥32\.90，与结算总额 ¥33\.00 不一致/);
+  const warnings = receiptWarnings(s.games.map(game => ({game, amount:game.price})), s.scans);
+  assert.match(warnings.join(), /Amber Railway.*截图明细为 ¥11\.90/);
+  assert.deepEqual(s.writes, []);
+});
+
+test('进行中列表直接显示实付及价差，未同步实付不猜测金额', () => {
+  const busy = { appid: '1', name: '进行中游戏', status: 'QUEUED', discount: 0, price: 700, paid: 350, currency: 'CNY' };
+  const changed = plain(costSummary(busy));
+  assert.match(changed, /实付 ¥3\.50/);
+  assert.match(changed, /参考 ¥7\.00.*少 ¥3\.50/);
+  const same = costSummary({ ...busy, paid: 700 });
+  assert.match(plain(same), /实付 ¥7\.00/);
+  assert.doesNotMatch(same, /price-change/);
+  const pending = plain(costSummary({ ...busy, paid: null }));
+  assert.match(pending, /实付待同步/);
+  assert.match(pending, /参考 ¥7\.00/);
+  const free = plain(costSummary({ ...busy, price: 0, paid: null }));
+  assert.match(free, /实付待同步/);
+  assert.match(free, /参考 免费/);
+});
+
+test('合买分项在总价一致时也标注逐款参考价和价格变动', async () => {
+  const s = await scenario('Sokobond Express ¥6.50\nPaper Harbor ¥14.50\n最终实付 ¥21');
+  const basket = setForms({ games: s.pair });
+  basket.pair.parts = ['6.50', '14.50'];
+  basket.pair.photos = s.draft().photos;
+  const panel = batchPanel({ data: s.state, a: s.account, b: 'safari', bs: ['safari'], basket, upload: '' });
+  assert.match(panel, /data-part-delta="0"/);
+  assert.match(plain(panel), /Sokobond Express.*参考 ¥6\.00.*多 ¥0\.50/);
+  assert.match(plain(panel), /Paper Harbor.*参考 ¥15\.00.*少 ¥0\.50/);
+  assert.match(panel, /part-input changed/);
 });

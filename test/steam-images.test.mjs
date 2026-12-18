@@ -104,3 +104,30 @@ test('备用识别器按坐标合并文字，不把上一款的价格串到下�
   assert.deepEqual(receiptBreakdown(text,accounts),{lines:[{appid:'2000',amount:1100},{appid:'2001',amount:1300}],
     finals:[2400],confirmation:false,checkout:false});
 });
+
+test('Steam 结算页账号 0/o 混淆唯一归一时，六款行与最终结算一起返回', () => {
+  const actual = [1500, 1100, 1240, 1050, 350, 603];
+  const account = {
+    username: 'buyer_10',
+    games: names.map((name, i) => ({ appid: String(3000 + i), name })),
+  };
+  const rows = [
+    ...names.map((name, i) => [
+      [.03, name.slice(0, 3)], [.22, name], [.81, i % 2 ? '口' : '92'],
+      [.9, `￥${(actual[i] / 100).toFixed(2)}`],
+    ]),
+    [[.04, '小计：'], [.9, '¥58.43']],
+    [[.04, '合计：'], [.9, '¥58.43']],
+    [[.05, '支付方式：'], [.6, '更改']],
+    [[.05, 'Steam 帐户：'], [.32, 'buyer_1o']],
+    [[.05, '我同意《Steam 订户协议》中的条款。']],
+  ];
+  const text = receiptText(rows);
+  assert.deepEqual(parseReceipt(text, [account]).usernames, ['buyer_10']);
+  assert.deepEqual(receiptBreakdown(text, [account]), {
+    lines: actual.map((amount, i) => ({ appid: String(3000 + i), amount })),
+    finals: [5843],
+    confirmation: false,
+    checkout: true,
+  });
+});

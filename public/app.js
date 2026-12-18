@@ -1,9 +1,12 @@
-import {icon,esc,browsers,browserArt,cash,price,suffix,artwork,stateName,group,needsProof,alertBox} from './ui.js';
-import {MAX_ITEMS,available,quickBlock,splitCheck} from './purchase.js';
+import {icon,esc,positionList,positionName,browserArt,cash,price,suffix,artwork,stateName,group,needsProof,alertBox,deltaText,priceDelta,costSummary,scanActions} from './ui.js';
+import {MAX_ITEMS,available,quickBlock,splitCheck,convert} from './purchase.js';
 import {reminder,noteEditor,quickPreview,identity,batchList,batchPanel,purchaseRule,selectionSummary,setForms} from './batch.js';
 import {compareView,compareAmounts} from './amounts.js';
 import {newOrder,reprice,orderStatus,photoSlots,pricingMessage,orderPanel,confirmationView} from './order-view.js';
-import {matchedGames,belongs} from './order-check.js';
+import {matchedGames,belongs,orderPrices,orderConflict} from './order-check.js';
+import {createRefunds} from './refunds.js';
+import {refundLabels} from './refund-model.js';
+import {enableHistoryImport} from './refund-import.js';
 
 const $=s=>document.querySelector(s);
 const all=s=>[...document.querySelectorAll(s)];
@@ -13,6 +16,9 @@ const pad=n=>String(n).padStart(2,'0');
 const platform='<a href="https://steam.jzxhnh.com/" rel="noopener noreferrer" target="_blank">查看原平台 '+icon('link',14)+'</a>';
 let data, selected, appid, browser, page='home', filter='waiting', query='', online=false;
 let modalKind='', revision=0, sending=false, reviewing=false, polling=false, toastTimer, selectedHistory='all', review;
+let egoProfileCatalog=[], ownerCatalog=[], ownerAccounts=[], settingsOwner='', settingsSeq=0, ownerRequestSeq=0;
+let settingsPositions=[], settingsPositionCounter=0;
+const MAX_POSITIONS=50;
 const drafts=new Map(),baskets=new Map();
 const basket=()=>baskets.get(selected);
 const multi=()=>!!basket()?.active;
@@ -29,12 +35,12 @@ const batchContains=(id,g)=>baskets.get(id)?.games.some(it=>it.appid===g.appid);
 const batchStaged=(id,g)=>dirty(baskets.get(id)?.order||baskets.get(id)?.pair)&&batchContains(id,g);
 const stagedFor=(id,g)=>dirty(drafts.get(`${id}/${g.appid}`))||batchStaged(id,g);
 const uploadFields='<input hidden type="file" id="files" multiple accept="image/png,image/jpeg,image/webp"><div id="photos"></div><div id="scanNote" aria-live="polite"></div>';
-let quickEntries=[],afterDiscard,opening=false,shopRef,noteRef;
+let quickEntries=[],afterDiscard,opening=false,shopRef,shopGames=[],noteRef;
 const key=()=>`${selected}/${appid}`;
 const account=()=>data?.accounts.find(a=>a.id===selected);
 const game=()=>account()?.games.find(g=>g.appid===appid);
-const assigned=id=>Object.keys(browsers).filter(b=>data?.bindings[b]===id);
-const pending=id=>data?.journal.find(e=>e.state==='pending' && e.appid===id);
+const assigned=id=>positionList(data).filter(item=>data?.bindings?.[item.id]===id).map(item=>item.id);
+const pending=(id,account)=>data?.journal.find(e=>e.state==='pending' && e.appid===id && (!account || e.account===account));
 const draft=()=>drafts.get(key());
 const dirty=d=>!!d && !d.complete && (d.photos.some(Boolean) || d.touched || d.partsEdited || d.loading>0);
 const hasDrafts=()=>[...drafts.values()].some(dirty)||[...baskets.values()].some(b=>dirty(b.order||b.pair||b.compare));
@@ -47,6 +53,17 @@ const format=(n)=>n==null?'':(n/100).toFixed(2);
 const drawn=new WeakMap();
 function draw(el,html){if(drawn.get(el)!==html){el.innerHTML=html;drawn.set(el,html);}}
 const setText=(selector,text)=>{const el=$(selector); if(el) el.textContent=text;};
+const refreshRefunds=async()=>{
+  await sync(true);if(!online)throw new Error('同步失败，请稍后重试。');
+};
+const refundPanel=createRefunds({root:$('#refunds'),post:api,refresh:refreshRefunds,toast});
+enableHistoryImport({panel:refundPanel,state:()=>data,post:api,refresh:refreshRefunds,toast});
+function refundTag(g) {
+  if(!g.refund?.eligible)return '';
+  const s=g.refund.status;
+  const label=s==='unknown'?'退款待核实':s==='pending'?'退款申请中':s==='declined'?'退款被拒':refundLabels[s];
+  return `<span class="desk-refund-tag rf-${esc(s)}">${esc(label)}</span>`;
+}
 function toast(message,bad=false) {
   const el=$('#toast');clearTimeout(toastTimer);el.hidden=false;el.className=bad?'bad':'';el.innerHTML=icon(bad?'info':'checkCircle')+`<span>${esc(message)}</span>`;
   toastTimer=setTimeout(()=>el.hidden=true,bad?5800:3400);
@@ -74,7 +91,10 @@ function chooseGame(id) {
   renderRows();renderComposer();
 }
 function chooseAccount(id) {
-  if (!data.accounts.some(a=>a.id===id)) return;
+  if (!data.accounts.some(a=>a.id===id)) {
+    id = data.accounts.find(a=>a.next&&!a.disabled)?.id || data.accounts[0]?.id;
+    if (!id) return;
+  }
   selected=id;
   const a=account();
   browser=preferred(id);
@@ -92,7 +112,8 @@ function chooseAccount(id) {
   if(staged) scrollSelected();
 }
 function renderAccounts() {
-  draw($('#accounts'),data.accounts.map(a=>{
+  const box=$('#accounts');box.dataset.count=String(data.accounts.length);
+  draw(box,data.accounts.map(a=>{
     const bs=assigned(a.id), done=a.games.filter(g=>group(g)==='done').length;
     const active=selected===a.id;
     const staged=dirty(baskets.get(a.id)?.order)||a.games.some(g=>stagedFor(a.id,g));
@@ -100,9 +121,9 @@ function renderAccounts() {
     const ratio=done/(a.games.length||1);
     const next=a.games.find(g=>g.appid===a.next);
     const activePaid=a.games.filter(g=>group(g)==='busy'&&(g.price>0 || g.paid>0)).length;
-    const status= a.disabled||!bs.length||!a.ready?'待核对':a.games.some(g=>pending(g.appid))?'待核实':running?(active&&multi()?'按序登记中':'等待返回'):staged?'有草稿':next&&!next.purchaseWarning?'可购买':activePaid?`${activePaid} 款处理中`:next?'请核对':done===a.games.length?'已完成':'处理中';
+    const status= a.disabled||!bs.length||!a.ready?'待核对':a.games.some(g=>pending(g.appid,a.id))?'待核实':running?(active&&multi()?'按序登记中':'等待返回'):staged?'有草稿':next&&!next.purchaseWarning?'可购买':activePaid?`${activePaid} 款处理中`:next?'请核对':done===a.games.length?'已完成':'处理中';
     return `<button data-act="account" data-id="${esc(a.id)}" class="profile${active?' active':''}" aria-pressed="${active}">
-      <div class="profile-image">${browserArt(bs[0],46)}</div><div class="profile-name">${suffix(a.username)}<span class="secondary">${esc(bs.map(b=>browsers[b]).join(' / ')||'待关联浏览器')}<em>·</em>${esc(a.id.slice(-3))}</span></div>
+      <div class="profile-image">${browserArt(bs[0],46)}</div><div class="profile-name">${suffix(a.username)}<span class="secondary">${esc(bs.map(b=>positionName(data,b)).join(' / ')||'待分配采购位')}<em>·</em>${esc(a.id.slice(-3))}</span></div>
       <span class="profile-state ${status==='可购买'?'ready':staged?'staged':''}">${esc(status)}</span><div class="profile-progress" title="已完成 ${done} 款，共 ${a.games.length} 款"><span><b>${done}</b> / ${a.games.length}</span><div class="track"><div style="width:${ratio*100}%"></div></div></div>
     </button>`;
   }).join(''));
@@ -130,11 +151,11 @@ function renderRows(reset=false) {
     const included=!!batchContains(selected,g),active=bulk?included:g.appid===appid;
     const staged=stagedFor(selected,g);
     const disabled=bulk&&(order()?.run||order()?.complete||order()?.loading||(!active&&!pickable(g)));
-    const status=pending(g.appid)?'待核实':included&&g.proofs?'已登记':staged&&!included?'有草稿':needsProof(g)?'待补凭证':group(g)==='waiting'?(g.appid===account().next?'下一款':''):stateName(g)+(g.status==='DOWNLOADING'?` ${Math.round(g.progress)}%`:'');
+    const status=pending(g.appid,selected)?'待核实':included&&g.proofs?'已登记':staged&&!included?'有草稿':needsProof(g)?'待补凭证':group(g)==='waiting'?(g.appid===account().next?'下一款':''):stateName(g)+(g.status==='DOWNLOADING'?` ${Math.round(g.progress)}%`:'');
     return `<button class="game-row${active?' selected':''}${included?' in-basket':''}" data-act="${bulk?'pick':'game'}" data-id="${esc(g.appid)}" aria-pressed="${active}" ${disabled?'disabled':''}>
       <span class="seq">${pad(g.step)}</span>${artwork(g)}
-      <span class="game-main"><strong title="${esc(g.name)}">${esc(g.name)}</strong><span class="meta">${included?'<span class="picked-label">已选</span>':''}AppID ${esc(g.appid)} ${status?`<span class="tag ${needsProof(g)||pending(g.appid)?'issue':group(g)}">${esc(status)}</span>`:''}</span></span>
-      <span class="game-cost">${g.discount>0?`<span class="discount">−${esc(g.discount)}%</span>`:''}<strong>${price(g)}</strong></span>
+      <span class="game-main"><strong title="${esc(g.name)}">${esc(g.name)}</strong><span class="meta">${included?'<span class="picked-label">已选</span>':''}AppID ${esc(g.appid)} ${status?`<span class="tag ${needsProof(g)||pending(g.appid,selected)?'issue':group(g)}">${esc(status)}</span>`:''}${refundTag(g)}</span></span>
+      <span class="game-cost">${costSummary(g)}</span>
       <span class="select-mark">${active?icon('check',bulk?17:14):bulk?'':icon('next',15)}</span></button>`;
   }).join('');
   const elsewhere=query ? data.accounts.flatMap(a=>a===account()?[]:a.games.filter(g=>inList(g,query)).map(g=>({a,g}))) : [];
@@ -156,19 +177,25 @@ function renderComposer() {
   const bs=assigned(a.id);
   const fixedAmount=g.mode==='append' && g.paid!==null;
   const warning=g.status==='NEED_BUY_FIX'?'未检测到入库，请核实 Steam 游戏库后再操作。':g.purchaseWarning;
-  const blocked=g.disabled || (!browser?'还没有为该账号关联浏览器。':'') || (!a.ready && g.mode!=='append'?'请先在原平台完成账号绑定。':'');
-  const hasPending=pending(g.appid);
+  const blocked=g.disabled || (!browser?'还没有为该账号分配采购位。':'') || (!a.ready && g.mode!=='append'?'请先在原平台完成账号绑定。':'');
+  const hasPending=pending(g.appid,a.id);
+  const actualPaid=Number.isSafeInteger(g.paid)?g.paid:null;
+  const headline=actualPaid!==null?`实付 ${cash(actualPaid,g.currency)}`:group(g)==='busy'?'实付待同步':price(g);
+  const reference=g.discount>0 && g.initial>g.price?`<s>${cash(g.initial,g.currency)}</s> <span class="discount">−${g.discount}%</span>`:'平台参考价';
+  const priceNote=actualPaid!==null
+    ?`参考价 ${price(g)}${actualPaid!==g.price?` <em class="price-change ${actualPaid<g.price?'down':'up'}">${esc(deltaText(actualPaid,g.price,g.currency))}</em>`:''}`
+    :reference;
   const title=`<div class="hero-art">${artwork(g,false)}<div class="step-tag">${pad(g.step)} / ${pad(a.games.length)}</div></div>
-    <div class="detail"><div class="title-row"><h2>${esc(g.name)}</h2><span class="ref-price">${price(g)}</span></div>
-    <div class="subline"><button class="copyid" data-act="copy" title="复制游戏 AppID">AppID ${esc(g.appid)} ${icon('copy',13)}</button><span>${g.discount>0 && g.initial>g.price?`<s>${cash(g.initial,g.currency)}</s> <span class="discount">−${g.discount}%</span>`:'平台参考价'}</span></div>
+    <div class="detail"><div class="title-row"><h2>${esc(g.name)}</h2><span class="ref-price">${esc(headline)}</span></div>
+    <div class="subline"><button class="copyid" data-act="copy" title="复制游戏 AppID">AppID ${esc(g.appid)} ${icon('copy',13)}</button><span>${priceNote}</span></div>
     ${g.english && g.english!==g.name && !g.name.includes(g.english)?`<p class="english">${esc(g.english)}</p>`:''}
-    <div class="dest"><span>${browserArt(browser,25)}${suffix(a.username)}${bs.length>1?`<select id="switchBrowser" aria-label="选择浏览器" ${dirty(d)?'disabled':''}>${bs.map(b=>`<option value="${b}" ${b===browser?'selected':''}>${browsers[b]}</option>`).join('')}</select>`:''}</span>
-    ${browser?`<button class="store-btn" data-act="store" ${g.disabled||hasPending||batchStaged(selected,g)?'disabled':''}>${browsers[browser]} 打开商店 ${icon('link',15)}</button>`:'<button data-act="settings" class="quiet">关联浏览器</button>'}</div>${reminder(data,browser)}`;
+    <div class="dest"><span>${browserArt(browser,25)}${suffix(a.username)}${bs.length>1?`<select id="switchBrowser" aria-label="选择采购位" ${dirty(d)?'disabled':''}>${bs.map(b=>`<option value="${b}" ${b===browser?'selected':''}>${esc(positionName(data,b))}</option>`).join('')}</select>`:''}</span>
+    ${browser?`<button class="store-btn" data-act="store" ${g.disabled||hasPending||batchStaged(selected,g)?'disabled':''}>${esc(positionName(data,browser))} · ${suffix(account().username)} 打开商店 ${icon('link',15)}</button>`:'<button data-act="settings" class="quiet">配置采购位</button>'}</div>${reminder(data,browser)}`;
   let body='';
   if (hasPending) body=alertBox('这笔提交待核实，已暂停重发。')+'<button class="primary" data-act="history">查看提交记录</button>';
   else if(batchStaged(selected,g)) body=alertBox('本款已有多选草稿，请返回多选核对。')+'<button class="primary" data-act="multi">返回多选草稿</button>';
-  else if(invalidDraft()) body=alertBox('平台数据或浏览器设置已变化。为避免串单，这份草稿已暂停。','danger')+thumbStrip(d,true)+'<button class="secondary-btn full" data-act="clear-request">清空旧草稿并更新</button>';
-  else if(blocked) body=alertBox(blocked,'danger')+(browser?platform:'<button class="primary" data-act="settings">设置浏览器</button>');
+  else if(invalidDraft()) body=alertBox('平台数据或 Ego 设置已变化。为避免串单，这份草稿已暂停。','danger')+thumbStrip(d,true)+'<button class="secondary-btn full" data-act="clear-request">清空旧草稿并更新</button>';
+  else if(blocked) body=alertBox(blocked,'danger')+(browser?platform:'<button class="primary" data-act="settings">设置 Ego</button>');
   else if (!g.mode) body=alertBox(`${stateName(g)}，该记录当前无法登记。`,'neutral')+platform;
   else {
     if(g.mode==='append') body+=alertBox(`${stateName(g)} · ${g.proofs?`已有 ${g.proofs} 张凭证，只会追加新图。`:'还缺支付凭证，补传不会重新入队。'}`,'neutral');
@@ -179,7 +206,8 @@ function renderComposer() {
     else body+=`<div class="free-msg">${icon('game',28)}<div><h3>${g.mode==='reenqueue'?'已有购买记录':'免费游戏，无需支付凭证'}</h3><p>${g.mode==='reenqueue'?'不会再次上传或修改原凭证。':'在对应账号领取入库后，再确认登记。'}</p></div></div>`;
     body+=`<div id="formError" role="alert"></div><button class="primary full" id="reviewButton" data-act="review">${icon('shield',19)}${g.mode==='append'?modeLabel(g)+'并核对':g.mode==='free'?'已领取，核对入队':g.mode==='reenqueue'?'核对后重新入队':'核对并提交'}${icon('arrow',17)}</button>`;
   }
-  el.innerHTML=title+`<div class="form-body">${body}</div></div>`;
+  const refund=g.refund?.eligible?`<div class="desk-refund-detail"><span>Steam ${refundTag(g)}</span><button class="quiet" data-act="refund-game">管理这款游戏的退款 ${icon('arrow',15)}</button></div>`:'';
+  el.innerHTML=title+refund+`<div class="form-body">${body}</div></div>`;
   renderPhotos();updateButton();
 }
 function thumbStrip(d,readOnly=false) {
@@ -192,7 +220,8 @@ function renderPhotos(){
   draw(photos,d.photos.length?thumbStrip(d):showSlots?photoSlots()+`<div class="paste-rule"><span>按顺序粘贴 <kbd>⌘ V</kbd> 或点击选图</span>${pair()?'<button data-act="upload">单张付款凭证</button>':''}</div>`:`<button data-act="upload" id="drop" class="drop">${icon('cloud',28)}<span>粘贴截图 <kbd>⌘ V</kbd> <em>或</em> <b>选择图片</b></span><small>支持拖入 PNG、JPG、WebP，最多 4 张</small></button>`);
   const note=$('#scanNote'),games=multi()?basket().games:[game()],g=games[0];
   if($('#switchBrowser'))$('#switchBrowser').disabled=dirty(d);
-  $('#uploadNote').innerHTML=dirty(d)?`<button data-act="clear-request">清空草稿</button>`:`${icon('shield',14)} 本机识别`;
+  const uploadNote=$('#uploadNote');
+  if(uploadNote)uploadNote.innerHTML=scanActions(d,dirty(d)&&!d.loading?'<button data-act="clear-request">清空草稿</button>':'');
   const names=d.photos.flatMap(p=>p.scan?.usernames||[]),ids=d.photos.flatMap(p=>p.scan?.appids||[]);
   const mismatch=names.find(n=>n.toLowerCase()!==account().username.toLowerCase());
   const {options:amounts,auto,entries,totalMatches}=compareAmounts(games,d);
@@ -204,7 +233,9 @@ function renderPhotos(){
   if($('#reviewButton')&&pair()){
     all('[data-part]').forEach((field,i)=>{
       const {g,recorded,scanned}=entries[i];
-      field.parentElement.classList.toggle('changed',!totalMatches&&((recorded!==null&&recorded!==g.price)||(scanned!==null&&scanned!==recorded)));
+      const differs=(recorded!==null&&recorded!==g.price)||(scanned!==null&&scanned!==g.price)||
+        (scanned!==null&&recorded!==null&&scanned!==recorded);
+      field.parentElement.classList.toggle('changed',differs);
     });
   }
   if(d.error) note.insertAdjacentHTML('beforeend',alertBox(d.error,'danger'));
@@ -271,10 +302,17 @@ async function addPhotos(files){
     }
   } catch(error){d.error=error.message;}finally{d.loading--;repaint();}
 }
+function scanConflict(games,d){
+  const scans=d.photos.flatMap(p=>p.scan?[p.scan]:[]);
+  const username=(d.username||account().username).toLowerCase();
+  const mismatch=scans.flatMap(s=>s.usernames||[]).find(n=>n.toLowerCase()!==username);
+  if(mismatch)return `截图账号为 ${mismatch}，与当前账号不同。`;
+  const wrong=scans.flatMap(s=>s.appids||[]).find(id=>!games.some(it=>it.appid===id));
+  return wrong?`截图中的 AppID ${wrong} 与当前所选游戏不符。`:'';
+}
 function autofill(d,games){
   const g=games[0],r=compareAmounts(games,d);
-  const scans=d.photos.flatMap(p=>p.scan?[p.scan]:[]);
-  const conflict=scans.some(s=>s.usernames.some(n=>n.toLowerCase()!==d.username.toLowerCase()) || s.appids.some(id=>!games.some(it=>it.appid===id)));
+  const conflict=!!scanConflict(games,d);
   if(!d.touched && !(g.mode==='append' && g.paid!==null)){
     d.amount=!conflict&&r.auto>0?format(r.auto):'';
     d.source=d.amount?'scan':'';
@@ -285,6 +323,79 @@ function autofill(d,games){
     d.parts=d.autofilledParts?r.parts.map(format):games.map(g=>format(g.price));
     if(currentDraft()===d)all('[data-part]').forEach((el,i)=>el.value=d.parts[i]);
   }
+}
+function retryMessage(d,b){
+  const games=b?b.games:[game()];
+  if(b?.order){
+    const conflict=orderConflict(account(),games,d.photos[0]?.scan,d.photos[1]?.scan);
+    if(conflict)return {complete:false,message:`重新识别完成，但未回填金额：${conflict}`};
+    const priced=orderPrices(games,d.photos[0]?.scan,d.photos[1]?.scan);
+    const linesOk=games.every(g=>Number.isSafeInteger(g.paid)||priced.bill.forItem(g.appid).length===1);
+    const totalOk=priced.total!==null;
+    if(linesOk&&totalOk&&!priced.lineMismatch)return {complete:true,message:`重新识别完成，已更新 ${games.length} 款单价和总价。`};
+    if(!totalOk)return {complete:false,message:'重新识别完成，总价仍未识别，请手动核对或再次重试。'};
+    if(priced.lineMismatch)return {complete:false,message:'重新识别完成，逐款合计与总价不一致，请核对。'};
+    return {complete:false,message:'重新识别完成，部分单款价格仍未识别，请核对或再次重试。'};
+  }
+  const conflict=scanConflict(games,d);
+  if(conflict)return {complete:false,message:`重新识别完成，但未回填金额：${conflict}请切换账号或更换截图。`};
+  if(games.length===1){
+    const g=games[0];
+    if(!isPaid(g))return {complete:true,message:'重新识别完成，已刷新截图信息。'};
+    const r=compareAmounts(games,d);
+    const ok=r.auto!==null&&r.auto>0;
+    return {complete:ok,message:ok?'重新识别完成，已刷新单款金额。':'重新识别完成，仍未识别到明确金额，请手动填写或再次重试。'};
+  }
+  const r=compareAmounts(games,d);
+  const linesOk=games.every(g=>{
+    const xs=r.forItem(g.appid);
+    return xs.length===1&&xs[0]>0;
+  });
+  const totalOk=r.auto!==null&&r.auto>0;
+  if(linesOk&&totalOk&&!r.lineMismatch)return {complete:true,message:`重新识别完成，已更新 ${games.length} 款单价和总价。`};
+  if(!totalOk&&!linesOk)return {complete:false,message:'重新识别完成，仍未识别完整单价和总价，请手动核对或再次重试。'};
+  if(!totalOk)return {complete:false,message:'重新识别完成，总价仍未识别，请手动填写或再次重试。'};
+  if(r.lineMismatch)return {complete:false,message:'重新识别完成，逐款合计与总价不一致，请核对。'};
+  return {complete:false,message:'重新识别完成，部分单款价格仍未识别，请手动核对。'};
+}
+async function retryScans(){
+  const b=multi()?basket():null, d=b?(b.order||b.pair||b.compare):draft();
+  if(!d||d.loading||sending||reviewing||!d.photos.some(p=>p?.data))return;
+  if(!b&&!isPaid(game()))return;
+  const bulk=!!b,owner=selected,original=key();
+  const active=()=>selected===owner&&(bulk
+    ?baskets.get(owner)===b&&(b.order===d||b.pair===d||b.compare===d)
+    :drafts.get(original)===d);
+  const repaint=()=>{
+    if(page!=='home'||!data)return;
+    renderAccounts();renderFilters();renderRows();
+    if(active())renderComposer();
+  };
+  d.loading++;d.error='';if(b?.order)d.lastIssue='';
+  repaint();
+  let notice=null;
+  try{
+    for(const photo of d.photos){
+      if(!photo?.data||!active())continue;
+      const scan=await api('scan',{image:photo.data,retry:true});
+      if(!active()||!d.photos.includes(photo))return;
+      photo.scan=scan;
+    }
+    if(!active())return;
+    if(b?.order){
+      matchOrder(b);
+    }else{
+      autofill(d,b?b.games:[game()]);
+    }
+    notice=retryMessage(d,b);
+  }catch(error){
+    if(active())d.error=error.message;
+    notice={complete:false,message:error.message};
+  }finally{
+    d.loading=Math.max(0,d.loading-1);
+    repaint();
+  }
+  if(notice)toast(notice.message,!notice.complete);
 }
 function historyEntries(){return data.accounts.flatMap(a=>a.games.map(g=>({g,a}))).filter(({g})=>!!g.purchasedAt||g.proofs>0||['done','busy'].includes(group(g))).sort((x,y)=>y.g.updatedAt.localeCompare(x.g.updatedAt));}
 function renderHistory(){
@@ -297,15 +408,33 @@ function renderHistory(){
     <section class="panel history-panel"><div class="history-top"><h2>平台登记明细 <span>${rows.length} 款</span></h2><select aria-label="筛选提交记录" id="historyFilter">
     ${[['all','全部账号'],['missing',`待补凭证 (${missing})`],['different',`实付与参考价不同 (${different})`],...data.accounts.map(a=>[a.id,a.username])].map(([id,label])=>`<option value="${esc(id)}" ${selectedHistory===id?'selected':''}>${esc(label)}</option>`).join('')}</select></div>
     <div class="history-row labels"><span>游戏 / AppID</span><span>采购账号</span><span>登记时间</span><span>参考价</span><span>实付金额</span><span>处理状态</span><span>支付凭证</span></div>
-    ${rows.map(({g,a})=>`<button class="history-row" data-act="record" data-id="${esc(g.appid)}" data-account="${esc(a.id)}"><span class="game-main"><strong>${esc(g.name)}</strong><small>${esc(g.appid)}<span class="narrow-user"> · ${esc(a.username)}</span></small></span><span>${suffix(a.username)}</span><span class="time">${esc(g.updatedAt||'—')}</span><span class="reference">${price(g)}</span><span class="actual${g.paid!==null&&g.price!==g.paid?' different':''}">${cash(g.paid,g.currency)}</span><span class="history-status ${group(g)}">${esc(stateName(g))}</span><span class="proof-state ${needsProof(g)?'different':''}">${g.proofs?`${g.proofs} 张`:needsProof(g)?'待补传':'免凭证'}${icon('next',14)}</span></button>`).join('')||'<div class="empty">没有符合筛选条件的记录</div>'}</section>
+    ${rows.map(({g,a})=>{
+      const changed=g.paid!==null&&g.price!==g.paid;
+      return `<button class="history-row" data-act="record" data-id="${esc(g.appid)}" data-account="${esc(a.id)}"><span class="game-main"><strong>${esc(g.name)}</strong><small>${esc(g.appid)}<span class="narrow-user"> · ${esc(a.username)}</span> ${refundTag(g)}</small></span><span>${suffix(a.username)}</span><span class="time">${esc(g.updatedAt||'—')}</span><span class="reference">${price(g)}</span><span class="actual${changed?' different':''}">${cash(g.paid,g.currency)}${changed?`<small>${esc(deltaText(g.paid,g.price,g.currency))}</small>`:''}</span><span class="history-status ${group(g)}">${esc(stateName(g))}</span><span class="proof-state ${needsProof(g)?'different':''}">${g.proofs?`${g.proofs} 张`:needsProof(g)?'待补传':'免凭证'}${icon('next',14)}</span></button>`;
+    }).join('')||'<div class="empty">没有符合筛选条件的记录</div>'}</section>
     ${data.journal.length?`<details class="journal"><summary>本机操作记录 · ${data.journal.length} 笔</summary>${data.journal.map(e=>`<div><span>${dateText(e.time)}</span><span>${esc(e.username)} · ${esc(e.name)}</span><span>${cash(e.amount,e.currency)}</span><b>${({confirmed:'平台已确认',pending:'待核实',released:'已手动解除'})[e.state]}</b></div>`).join('')}</details>`:''}`);
 }
-function view(next) {
-  page=next;$('#workspace').hidden=page!=='home';$('#history').hidden=page!=='history';
+function view(next,updateURL=true) {
+  page=next;$('#workspace').hidden=page!=='home';$('#history').hidden=page!=='history';$('#refunds').hidden=page!=='refunds';
+  if(updateURL){
+    const url=new URL(location.href);
+    for(const key of ['first','batch','apps'])url.searchParams.delete(key);
+    if(next==='home')url.searchParams.delete('mode');else url.searchParams.set('mode',next);
+    if(url.href!==location.href)window.history.pushState(null,'',url);
+  }
   all('nav button').forEach(btn=>btn.setAttribute('aria-current',btn.dataset.act===next?'page':'false'));
-  if(page==='history')renderHistory();else {renderAccounts();renderFilters();renderRows();renderComposer();}
+  if(page==='refunds')refundPanel.render(data,new URLSearchParams(location.search));
+  else if(page==='history')renderHistory();else {renderAccounts();renderFilters();renderRows();renderComposer();}
   window.scrollTo({top:0});
 }
+const initialView=mode=>['refunds','history'].includes(mode)?mode:'home';
+window.addEventListener('popstate',()=>{
+  if(!data||sending||reviewing)return;
+  if(dialog.open)closeModal();
+  $('#refunds dialog[open]')?.close();
+  $('.rf-import[open]')?.close();
+  view(initialView(new URLSearchParams(location.search).get('mode')),false);
+});
 function modal(kind,title,content,footer=''){
   modalKind=kind;
   dialog.className=kind;
@@ -318,13 +447,13 @@ const cancel='<button data-act="close" class="secondary-btn">返回</button>';
 function pickable(g){
   const a=account();
   const valid=order()?g&&!g.disabled&&g.currency==='CNY'&&g.price>0&&['paid','append'].includes(g.mode):available(g);
-  return !!browser && a.ready && !a.disabled && valid && !pending(g.appid) && !dirty(drafts.get(`${selected}/${g.appid}`));
+  return !!browser && a.ready && !a.disabled && valid && !pending(g.appid,selected) && !dirty(drafts.get(`${selected}/${g.appid}`));
 }
 function batchInvalid(){
   const b=basket();
   if(b?.order)return orderStatus(data,account(),b).error;
   if(!b?.games.length)return '';
-  if(b.browser!==browser||b.revision!==data.revision) return '关联的浏览器已变更，请重新选游戏。';
+  if(b.browser!==browser||b.revision!==data.revision) return '关联的采购位已变更，请重新选游戏。';
   for(const g of b.games){
     const live=account().games.find(it=>it.appid===g.appid);
     if(!pickable(live)||live.version!==g.version) return `《${g.name}》的价格、状态或登记资料已变化。请核对后重选，避免重复购买。`;
@@ -333,7 +462,7 @@ function batchInvalid(){
 }
 function batchSignature(){
   const a=account();
-  if(order())return JSON.stringify([a.ready,a.games.map(g=>g.version),a.games.map(g=>!!pending(g.appid))]);
+  if(order())return JSON.stringify([a.ready,a.games.map(g=>g.version),a.games.map(g=>!!pending(g.appid,a.id))]);
   return JSON.stringify([batchInvalid(),a.next,a.ready,a.games.map(g=>[g.appid,g.purchaseWarning,group(g)])]);
 }
 function toggleBatch(){
@@ -341,7 +470,7 @@ function toggleBatch(){
     basket().active=false;
     chooseAccount(selected);
   }else{
-    if(!basket()?.games.length&&(!browser||!account().ready||account().disabled))return toast('请先完成账号和浏览器绑定。',true);
+    if(!basket()?.games.length&&(!browser||!account().ready||account().disabled))return toast('请先完成账号和采购位绑定。',true);
     if(!basket())baskets.set(selected,{browser,revision:data.revision,games:[],pair:null});
     if(dirty(basket().order||basket().pair||basket().compare)){
       if(assigned(selected).includes(basket().browser))browser=basket().browser;
@@ -571,15 +700,15 @@ async function withOpening(fn){
   opening=true;
   const btn=dialog.open?$('dialog .primary'):null;
   if(btn)btn.disabled=true;
-  try {await fn();} finally {opening=false;if(btn)btn.disabled=false;}
+  try {await fn();} finally {opening=false;if(btn&&!btn.dataset.stale)btn.disabled=false;}
 }
 function showQuick(){
   quickEntries=data.accounts.map(a=>{
     const g=a.games.find(g=>g.appid===a.next),b=preferred(a.id);
-    const block=quickBlock(a,g,b,a.games.some(it=>pending(it.appid)),g&&stagedFor(a.id,g));
+    const block=quickBlock(a,g,b,a.games.some(it=>pending(it.appid,a.id)),g&&stagedFor(a.id,g));
     return {a,g,b,block};
   });
-  modal('quick','多账号快开',quickPreview(quickEntries,data)+`<p class="hint">只打开选中的商品页，不加购、不付款。回到采购台后，按账号分别登记。</p>`,`${cancel}<button class="primary" data-act="quick-open"></button>`);
+  modal('quick','多账号快开',quickPreview(quickEntries,data)+`<p class="hint">只打开选中的商品页，不加购、不付款。每个 Ego 空间会标明账号和采购位；回到采购台后，按账号分别登记。</p>`,`${cancel}<button class="primary" data-act="quick-open"></button>`);
   updateQuick();
 }
 function updateQuick(){
@@ -591,22 +720,38 @@ async function openQuick(){
   const items=rows.map(({a,g,b})=>({account:a.id,username:a.username,browser:b,appid:g.appid,version:g.version,mode:g.mode}));
   const r=await api('quickOpen',{revision:data.revision,reminderRevision:data.reminderRevision,items,ack:true});
   closeModal();
-  toast(r.ok?`已分别打开 ${r.count} 个商品页，请在 Steam 核对登录账号。`:`已打开 ${r.count} 个商品页，${r.failed.map(b=>browsers[b]).join('、')} 未能打开。`,!r.ok);
+  toast(r.ok?`已分别打开 ${r.count} 个商品页，Ego 空间已标明账号；请在 Steam 核对登录账号。`:`已打开 ${r.count} 个商品页，${r.failed.map(b=>positionName(data,b)).join('、')} 未能打开。`,!r.ok);
 }
 const selectionRef=()=>({account:selected,username:account().username,browser,revision:data.revision,reminderRevision:data.reminderRevision,
   items:basket().games.map(({appid,version,mode})=>({appid,version,mode}))});
+function markStoreModalStale(message){
+  if(!dialog.open||modalKind!=='multi-store')return;
+  const btn=$('[data-act="launch-stores"]');
+  if(btn?.dataset.stale)return;
+  if(btn){btn.dataset.stale='1';btn.disabled=true;}
+  const error=$('#dialogError');if(error)error.innerHTML=alertBox(message,'danger');
+}
 function showStores(cart){
   if(batchInvalid())return toast(batchInvalid(),true);
   const games=basket().games;
   shopRef=selectionRef();
-  modal('multi-store',cart?'查看 Steam 购物车':'核对购买账号',`${identity(account(),browser)}${reminder(data,browser,false)}
+  shopGames=games.map(g=>({...g}));
+  modal('multi-store',cart?'查看 Steam 购物车':'核对购买账号',`${identity(account(),browser,data)}${reminder(data,browser,false)}
     <div class="store-games">${batchList(games)}</div>${purchaseRule(account(),games)}
-    <p class="hint">${cart?'只打开当前账号的购物车。请检查已有内容，所选游戏不会自动加入。':'按清单顺序打开商品页，由你在 Steam 里加购和付款。'}</p>`,`${cancel}<button class="primary" data-act="launch-stores" data-id="${cart?'cart':'games'}">${browsers[browser]} ${cart?'打开购物车':`打开 ${games.length} 页`} ${icon('link',15)}</button>`);
+    <p class="hint">${cart?'只打开当前账号的购物车。请检查已有内容，所选游戏不会自动加入。':'按清单顺序打开商品页，由你在 Steam 里加购和付款。'}页面会在 Ego Lite 的后台任务空间创建，不会自动切到前台。</p>`,`${cancel}<button class="primary" data-act="launch-stores" data-id="${cart?'cart':'games'}">${esc(positionName(data,browser))} · ${suffix(account().username)} ${cart?'打开购物车':`打开 ${games.length} 页`} ${icon('link',15)}</button>`);
 }
 async function launchStores(cart){
-  const input=shopRef;
+  const input=shopRef,games=shopGames;
   const r=await api('stores',{...input,cart,ack:true});
-  closeModal();toast(`${browsers[input.browser]} 已打开${cart?'购物车':`${r.count} 个商品页`}，请核对 ${input.username}`);
+  const owner=data.accounts.find(item=>item.id===input.account)||account();
+  const task=typeof r.task==='string'?r.task.trim():'';
+  modal('multi-store-result',cart?'已在 Ego Lite 后台打开购物车':`已打开 ${r.count} 个商品页`,
+    `${identity(owner,input.browser,data)}${reminder(data,input.browser,false)}
+    ${cart?'':`<div class="store-games">${batchList(games)}</div>`}
+    ${alertBox(cart?'购物车已在 Ego Lite 的后台任务空间打开。':`${r.count} 个商品页已按清单顺序打开，位于同一个后台任务空间。`,'good')}
+    <div class="task-space-name"><span>Ego Lite 任务空间名称</span><strong>${esc(task||'未返回名称')}</strong>${task?'':`<small>请按账号 ${esc(input.username)} 和采购位「${esc(positionName(data,input.browser))}」查找。</small>`}</div>
+    <p class="hint">请在 Ego Lite 的任务空间列表中按上面的名称查找。此结果会保持显示，直到你点击「知道了」；关闭此页不会影响已经打开的标签页。</p>`,
+    '<button class="primary" data-act="close">知道了</button>');
 }
 function pairInput(){
   const d=pair(),ref=selectionRef();
@@ -621,7 +766,7 @@ async function reviewPair(){
     const r=await api('pairReview',input);
     if(page!=='home'||dialog.open||pair()!==d||batchInvalid()||input.total!==d.amount||input.items.some((it,i)=>d.parts[i]!==it.amount)||data.reminderRevision!==input.reminderRevision)return;
     review={...input,ticket:r.ticket};
-    modal('pair-confirm','核对合买登记',`${identity(account(),browser)}${reminder(data,browser,false)}
+    modal('pair-confirm','核对合买登记',`${identity(account(),browser,data)}${reminder(data,browser,false)}
       <div class="store-games">${batchList(r.items.map(it=>it.game),r.items.map(it=>it.amount))}</div>
       ${compareView(basket().games,d,true)}<dl><div><dt>订单实付总额</dt><dd class="large-money">${cash(r.total)}</dd></div></dl>
       <div class="proof-check">${d.photos.map(p=>`<img src="${p.data}" alt="合买凭证预览">`).join('')}</div>
@@ -656,35 +801,359 @@ async function submitPair(){
   if(!multi() && !online)chooseAccount(selected);
   if(ok)return toast(message);
   const status={confirmed:'平台已确认',pending:'待核实',unsent:'未发送'};
-  modal('pair-result','合买登记进度',`${identity(owner,input.browser)}${items.map((it,i)=>`<div class="result-row"><span>${esc(b.games[i].name)}</span><b>${status[it.state]}</b></div>`).join('')}${alertBox(message)}`,
+  modal('pair-result','合买登记进度',`${identity(owner,input.browser,data)}${items.map((it,i)=>`<div class="result-row"><span>${esc(b.games[i].name)}</span><b>${status[it.state]}</b></div>`).join('')}${alertBox(message)}`,
     `${cancel}<button class="primary" data-act="result-history">查看提交记录</button>`);
 }
 
-function settings(){
-  modal('settings','浏览器与 Steam 账号',`<p class="tip">点「打开商店」时会调用这里选定的浏览器。请核对各浏览器里 Steam 菜单的「帐户明细」。</p>
-    ${Object.entries(browsers).map(([k,name])=>`<label class="setting-row">${browserArt(k,36)}<b>${name}</b>${icon('arrow',16)}<select aria-label="${name} 关联账号" data-bind="${k}">${data.accounts.map(a=>`<option value="${esc(a.id)}" ${data.bindings[k]===a.id?'selected':''}>${esc(a.username)} · ${esc(a.id.slice(-3))}</option>`).join('')}</select></label>`).join('')}
-    <div id="map-note"></div><p class="hint">换绑会清空对应的购买提醒和多选清单。工具不会读取令牌或切换 Steam 登录账号。</p>`,`${cancel}<button class="primary" data-act="save-settings">保存设置</button>`);
-  mapWarning();
-}
 const bindings=()=>Object.fromEntries(all('[data-bind]').map(el=>[el.dataset.bind,el.value]));
+const profiles=()=>Object.fromEntries(all('[data-profile]').map(el=>[el.dataset.profile,el.value]));
+const accountStatus=a=>a.ready?'已就绪':a.authStatus==='UNBOUND'?'未绑定':a.authStatus||'未就绪';
+const settingsAlive=seq=>dialog.open&&modalKind==='settings'&&seq===settingsSeq;
+const invalidPositionName=/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+const validPositionId=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{0,39}$/.test(id)&&
+  !['__proto__','prototype','constructor'].includes(id);
+function positionsFromDom(){
+  const rows=all('[data-position]');
+  if(!rows.length)return settingsPositions.map(item=>({id:item.id,name:String(item.name||'').trim()}));
+  return rows.map(row=>({
+    id:row.dataset.position,
+    name:(row.querySelector('[data-position-name]')?.value??'').trim(),
+  }));
+}
+function createPositionId(){
+  const used=new Set(settingsPositions.map(item=>item.id));
+  let id='';
+  do{
+    settingsPositionCounter++;
+    const suffix=globalThis.crypto?.randomUUID?.().replaceAll('-','').slice(0,10)||
+      `${Date.now().toString(36)}${settingsPositionCounter.toString(36)}`;
+    id=`pos_${suffix}`;
+  }while(used.has(id));
+  return id;
+}
+function nextPositionName(){
+  const used=new Set(settingsPositions.map(item=>item.name.trim().toLowerCase()));
+  let index=settingsPositions.length+1;
+  while(used.has(`采购位 ${index}`.toLowerCase()))index++;
+  return `采购位 ${index}`;
+}
+function captureSettingsDraft(){
+  const positions=positionsFromDom();
+  if(positions.length)settingsPositions=positions;
+  return {positions:settingsPositions.map(item=>({...item})),accounts:bindings(),profiles:profiles()};
+}
+function ownerMatches(query){
+  const keyword=query.trim().toLowerCase();
+  return keyword?ownerCatalog.filter(item=>item.owner.toLowerCase().includes(keyword)):ownerCatalog;
+}
+function fillOwnerOptions(query=''){
+  const select=$('#ownerSelect');if(!select)return[];
+  const matches=ownerMatches(query);
+  const chosen=matches.some(item=>item.owner===settingsOwner)?settingsOwner:'';
+  select.innerHTML=matches.length
+    ?['<option value="">请选择采购人</option>',...matches.map(item=>`<option value="${esc(item.owner)}" ${item.owner===chosen?'selected':''}>${esc(item.owner)} · ${item.accountsCount} 个账号</option>`)].join('')
+    :'<option value="">没有匹配的采购人</option>';
+  select.value=chosen;
+  return matches;
+}
+function renderOwnerAccounts(){
+  const box=$('#owner-accounts');if(!box)return;
+  if(!settingsOwner){box.innerHTML='';return;}
+  const ready=ownerAccounts.filter(account=>account.ready).length;
+  const invalid=ownerAccounts.filter(account=>!account.validUsername).length;
+  if(!ownerAccounts.length){
+    box.innerHTML=alertBox(`${settingsOwner} 名下暂无可读取的账号。`)+`<button class="quiet" type="button" data-act="settings-refresh-accounts">${icon('refresh',14)}重新读取账号</button>`;
+    return;
+  }
+  box.innerHTML=`<div class="owner-accounts-head">
+      <div><strong>${esc(settingsOwner)} 名下账号</strong><span>共 ${ownerAccounts.length} 个 · 已就绪 ${ready} 个${invalid?` · 登录名待修复 ${invalid} 个`:''}</span></div>
+      <button class="quiet" type="button" data-act="settings-refresh-accounts">${icon('refresh',14)}刷新账号</button>
+    </div>
+    <div class="owner-account-list">${ownerAccounts.map(account=>`<span class="owner-account ${account.ready?'ready':''} ${account.validUsername?'':'invalid'}" title="${esc(account.tag?account.tag+' · ':'')}${account.waitingCount} 款待购 · ${account.doneCount} 款已完成">${esc(account.username)}<small>${esc(account.id)} · ${esc(accountStatus(account))}</small></span>`).join('')}</div>
+    ${ownerAccounts.filter(account=>account.validUsername).length<settingsPositions.length
+      ?alertBox(`该人名下可绑定的账号为 ${ownerAccounts.filter(account=>account.validUsername).length} 个，少于当前 ${settingsPositions.length} 个采购位；请减少采购位或改选采购人。`,'danger'):''}`;
+}
+function selectedAccountForPosition(slot,preserve){
+  if(preserve?.accounts&&Object.hasOwn(preserve.accounts,slot))return preserve.accounts[slot];
+  if(data.owner===settingsOwner){
+    const id=data.bindings?.[slot];
+    if(ownerAccounts.some(account=>account.id===id))return id;
+  }
+  return '';
+}
+function selectedProfileForPosition(slot,currentAccount,preserve){
+  if(preserve?.profiles&&Object.hasOwn(preserve.profiles,slot))return preserve.profiles[slot];
+  if(data.owner===settingsOwner&&currentAccount&&currentAccount===data.bindings?.[slot])return data.egoProfiles?.[slot]||'';
+  return '';
+}
+function syncEgoLoginButtons(){
+  for(const button of all('[data-act="ego-login"]')){
+    const slot=button.dataset.id,saved=data.egoProfiles?.[slot]||'',chosen=profiles()[slot]||'';
+    const accountSelect=$(`[data-bind="${slot}"]`),sameAccount=data.owner===settingsOwner&&accountSelect?.value===data.bindings?.[slot];
+    const ready=sameAccount&&!!saved&&chosen===saved;
+    button.disabled=!ready;
+    button.title=ready?'在已保存的 Profile 中打开 Steam 登录页':!sameAccount?'请先保存采购人和 Steam 账号设置，再打开登录':saved?'请先保存修改后的 Ego Profile，再打开登录':'请先选择并保存 Ego Profile';
+  }
+}
+function settingsRows(preserve=null){
+  if(!settingsPositions.length)settingsPositions=[{id:createPositionId(),name:'采购位 1'}];
+  const rows=settingsPositions.map(({id:slot,name},index)=>{
+    const label=name.trim()||`采购位 ${index+1}`;
+    const saved=data.egoProfiles?.[slot]||'';
+    const current=selectedAccountForPosition(slot,preserve);
+    const chosenProfile=selectedProfileForPosition(slot,current,preserve);
+    const profileOptions=['<option value="">未选择 Ego Profile</option>'];
+    if(chosenProfile&&!egoProfileCatalog.some(profile=>profile.id===chosenProfile))
+      profileOptions.push(`<option value="${esc(chosenProfile)}" selected>已失效：${esc(chosenProfile)}</option>`);
+    for(const profile of egoProfileCatalog)
+      profileOptions.push(`<option value="${esc(profile.id)}" ${profile.id===chosenProfile?'selected':''}>${esc(profile.name)} · ${esc(profile.id)}${profile.isDefault?'（默认）':''}</option>`);
+    const accountPlaceholder=ownerAccounts.length?'请选择 Steam 账号':settingsOwner?'该采购人名下暂无可用账号':'请先选择采购人';
+    const accountOptions=[`<option value="">${accountPlaceholder}</option>`,...ownerAccounts.map(account=>`<option value="${esc(account.id)}" ${account.id===current?'selected':''} ${account.validUsername?'':'disabled'}>${esc(account.username)} · ${esc(account.id)} · ${esc(accountStatus(account))}</option>`)];
+    return `<div class="ego-setting" data-position="${esc(slot)}">
+      <div class="ego-position-head">
+        ${browserArt(slot,32)}
+        <label class="ego-position-name"><span>采购位名称</span><input class="ego-input" type="text" maxlength="40" autocomplete="off" data-position-name="${esc(slot)}" value="${esc(name)}" aria-label="采购位名称" placeholder="例如：采购位 1"></label>
+        <button class="quiet ego-remove" type="button" data-act="remove-position" data-id="${esc(slot)}" ${settingsPositions.length<=1?'disabled':''} title="${settingsPositions.length<=1?'至少保留一个采购位':'删除这个采购位'}">${icon('close',15)}<span>删除</span></button>
+      </div>
+      <div class="ego-assignment">
+        <label class="ego-field"><span>Steam 账号</span><select aria-label="${esc(label)} 关联账号" data-bind="${esc(slot)}" ${ownerAccounts.length?'':'disabled'}>${accountOptions.join('')}</select></label>
+        <label class="ego-field"><span>Ego Lite Profile</span><select aria-label="${esc(label)} Ego Lite Profile" data-profile="${esc(slot)}" data-profile-account="${esc(current)}" ${current?'':'disabled'}>${profileOptions.join('')}</select></label>
+        <button class="quiet ego-login" type="button" data-act="ego-login" data-id="${esc(slot)}" ${saved?'':'disabled'} title="${saved?'在已保存的 Profile 中打开 Steam 登录页':'请先选择并保存 Ego Profile'}">${icon('launch',15)}打开登录</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('#settings-body').innerHTML=rows+`<div class="ego-position-actions">
+    <button class="quiet" type="button" data-act="add-position" ${settingsPositions.length>=MAX_POSITIONS?'disabled':''}>${icon('plus',15)}新增采购位</button>
+    <span class="hint">当前 ${settingsPositions.length} 个采购位，至少保留 1 个</span>
+  </div>`;
+  syncEgoLoginButtons();
+}
+function settingsProblem(){
+  if(!dialog.open||modalKind!=='settings')return '设置窗口未打开。';
+  if(!settingsOwner)return '请先定位并选择采购人。';
+  if(!$('[data-position]')||!$('[data-bind]')||!$('[data-profile]'))return '还在读取采购人账号或 Ego Lite Profile，请稍候再保存。';
+  const positions=positionsFromDom();
+  if(!positions.length)return '至少需要保留一个采购位。';
+  if(positions.length>MAX_POSITIONS)return `最多可配置 ${MAX_POSITIONS} 个采购位。`;
+  const ids=new Set(),names=new Map();
+  for(const position of positions){
+    if(!validPositionId(position.id))return '采购位标识不正确，请重新添加采购位。';
+    if(!position.name||[...position.name].length>40||invalidPositionName.test(position.name))
+      return '采购位名称需要是 1 至 40 字的单行文本。';
+    const key=position.name.toLowerCase();
+    if(ids.has(position.id))return '采购位标识不能重复，请重新添加采购位。';
+    if(names.has(key))return `采购位名称不能重复：「${position.name}」。`;
+    ids.add(position.id);names.set(key,position.name);
+  }
+  const chosenAccounts=bindings(),chosenProfiles=profiles(),usedAccounts=new Set(),usedProfiles=new Set();
+  for(const position of positions){
+    if(!Object.hasOwn(chosenAccounts,position.id)||!Object.hasOwn(chosenProfiles,position.id))
+      return '采购位与账号映射格式不正确，请重新打开设置。';
+    const accountId=chosenAccounts[position.id],profileId=chosenProfiles[position.id];
+    if(!accountId||!ownerAccounts.some(account=>account.id===accountId&&account.validUsername))
+      return `请为「${position.name}」选择有效的 Steam 账号。`;
+    if(usedAccounts.has(accountId))return `同一个 Steam 账号不能同时分配给多个采购位：「${position.name}」。`;
+    usedAccounts.add(accountId);
+    if(profileId){
+      if(usedProfiles.has(profileId))return `同一个 Ego Lite Profile 不能绑定到多个采购位：「${position.name}」。`;
+      usedProfiles.add(profileId);
+    }
+  }
+  return '';
+}
+function settingsMissing(){
+  return !!settingsProblem();
+}
+function updateSettingsSave(){
+  const button=$('[data-act="save-settings"]');
+  if(button)button.disabled=settingsMissing();
+}
 function mapWarning(){
-  const unassigned=data.accounts.filter(a=>!Object.values(bindings()).includes(a.id));
-  $('#map-note').innerHTML=unassigned.length?alertBox(`${unassigned.map(a=>a.username).join('、')} 未关联浏览器，暂时只能查看。`):'';
+  const note=$('#map-note');if(!note)return;
+  if(!$('[data-position]')||!$('[data-bind]')){note.innerHTML='';updateSettingsSave();return;}
+  const positions=positionsFromDom(),labels=new Map(positions.map((item,index)=>[item.id,item.name||`采购位 ${index+1}`]));
+  const notes=[];
+  let invalidName=false,duplicateName=false;
+  const names=new Set();
+  for(const position of positions){
+    if(!position.name||[...position.name].length>40||invalidPositionName.test(position.name))invalidName=true;
+    const key=position.name.toLowerCase();
+    if(key&&names.has(key))duplicateName=true;
+    if(key)names.add(key);
+  }
+  if(invalidName)notes.push(alertBox('采购位名称需要是 1 至 40 字的单行文本。','danger'));
+  if(duplicateName)notes.push(alertBox('采购位名称不能重复。','danger'));
+  if(!settingsOwner){
+    notes.push(alertBox('先定位并选择采购人，再为各采购位选择 Steam 账号和独立的 Ego Lite Profile。'));
+    note.innerHTML=notes.join('');updateSettingsSave();return;
+  }
+  const chosenAccounts=bindings(),chosenProfiles=profiles(),accountGroups=new Map(),profileGroups=new Map();
+  for(const position of positions){
+    const label=labels.get(position.id);
+    const account=chosenAccounts[position.id]||'',profile=chosenProfiles[position.id]||'';
+    if(account)accountGroups.set(account,[...(accountGroups.get(account)||[]),label]);
+    if(profile)profileGroups.set(profile,[...(profileGroups.get(profile)||[]),label]);
+  }
+  const duplicateAccounts=[...accountGroups].filter(([,names])=>names.length>1);
+  const duplicateProfiles=[...profileGroups].filter(([,names])=>names.length>1);
+  const missingAccounts=positions.filter(item=>!chosenAccounts[item.id]).map(item=>labels.get(item.id));
+  const invalidAccounts=positions.filter(item=>chosenAccounts[item.id]&&
+    !ownerAccounts.some(account=>account.id===chosenAccounts[item.id]&&account.validUsername)).map(item=>labels.get(item.id));
+  const missingProfiles=positions.filter(item=>!chosenProfiles[item.id]).map(item=>labels.get(item.id));
+  if(duplicateProfiles.length)notes.push(alertBox(`同一个 Ego Lite Profile 不能分配给多个采购位：${duplicateProfiles.map(([id,names])=>`${id}（${names.join('、')}）`).join('；')}。`,'danger'));
+  if(duplicateAccounts.length)notes.push(alertBox(`同一个 Steam 账号不能同时分配给多个采购位：${duplicateAccounts.map(([id,names])=>`${id}（${names.join('、')}）`).join('；')}。`,'danger'));
+  if(invalidAccounts.length)notes.push(alertBox(`${invalidAccounts.join('、')} 选择的 Steam 账号在当前人名下不可用，请重新选择。`,'danger'));
+  if(missingAccounts.length)notes.push(alertBox(`${missingAccounts.join('、')} 还没选择 Steam 账号。`,'danger'));
+  if(missingProfiles.length)notes.push(alertBox(`${missingProfiles.join('、')} 还没选择 Ego Lite Profile，打开页面时会提示先配置。`));
+  note.innerHTML=notes.join('');
+  updateSettingsSave();
+}
+async function loadOwnerAccounts(owner,{seq=settingsSeq,preserve=null}={}){
+  if(!dialog.open||modalKind!=='settings'||seq!==settingsSeq)return;
+  const request=++ownerRequestSeq;
+  settingsOwner=owner;
+  const select=$('#ownerSelect');
+  if(select&&[...select.options].some(option=>option.value===owner))select.value=owner;
+  $('#owner-accounts').innerHTML=`<p class="hint">正在读取「${esc(owner)}」名下的账号…</p>`;
+  $('#settings-body').innerHTML=`<p class="hint">正在读取「${esc(owner)}」的账号与采购位设置…</p>`;
+  $('#map-note').innerHTML='';updateSettingsSave();
+  try{
+    const result=await api('platformAccounts?owner='+encodeURIComponent(owner));
+    if(!settingsAlive(seq)||request!==ownerRequestSeq)return;
+    ownerAccounts=Array.isArray(result.accounts)?result.accounts:[];
+    renderOwnerAccounts();
+    settingsRows(preserve);
+    mapWarning();
+  }catch(error){
+    if(!settingsAlive(seq)||request!==ownerRequestSeq)return;
+    ownerAccounts=[];
+    $('#owner-accounts').innerHTML=alertBox(error.message,'danger')+`<button class="quiet" type="button" data-act="settings-refresh-accounts">${icon('refresh',14)}重新读取账号</button>`;
+    $('#settings-body').innerHTML='<p class="hint">账号列表读取失败，检查网络后可重试。</p>';
+    $('#map-note').innerHTML='';updateSettingsSave();
+  }
+}
+async function loadSettingsCatalogs(){
+  const seq=++settingsSeq;ownerRequestSeq++;
+  egoProfileCatalog=[];ownerCatalog=[];ownerAccounts=[];settingsOwner='';
+  const search=$('#ownerSearch'),select=$('#ownerSelect');
+  if(search){search.disabled=true;search.value='';}
+  if(select){select.disabled=true;select.innerHTML='<option value="">正在读取采购人…</option>';}
+  $('#owner-accounts').innerHTML='<p class="hint">正在读取平台人员与账号…</p>';
+  $('#settings-body').innerHTML='<p class="hint">正在读取 Ego Lite Profile…</p>';
+  $('#map-note').innerHTML='';updateSettingsSave();
+  try{
+    const [egoResult,ownerResult]=await Promise.all([api('egoProfiles'),api('platformOwners')]);
+    if(!settingsAlive(seq))return;
+    egoProfileCatalog=Array.isArray(egoResult.profiles)?egoResult.profiles:[];
+    ownerCatalog=Array.isArray(ownerResult.owners)?ownerResult.owners:[];
+    if(search)search.disabled=false;
+    if(select)select.disabled=false;
+    const current=data.owner||'';
+    settingsOwner=ownerCatalog.some(item=>item.owner===current)?current:'';
+    fillOwnerOptions('');
+    if(settingsOwner)await loadOwnerAccounts(settingsOwner,{seq});
+    else{
+      $('#owner-accounts').innerHTML=ownerCatalog.length
+        ?alertBox(current?`当前采购人「${current}」不在平台人员列表中，请先搜索并选择人名。`:'请先搜索并选择采购人。')
+        :alertBox('采购平台暂未返回人员列表。');
+      settingsRows();mapWarning();
+    }
+  }catch(error){
+    if(!settingsAlive(seq))return;
+    $('#owner-accounts').innerHTML=alertBox(error.message,'danger');
+    $('#settings-body').innerHTML=`<button class="quiet" type="button" data-act="settings">${icon('refresh',15)}重新读取设置</button>`;
+    $('#map-note').innerHTML='';updateSettingsSave();
+  }
+}
+async function refreshSettingsAccounts(){
+  const owner=settingsOwner||$('#ownerSelect')?.value||'';
+  if(!owner)return errorForm('请先定位并选择采购人。');
+  const preserve=$('[data-bind]')?captureSettingsDraft():null;
+  await loadOwnerAccounts(owner,{preserve});
+}
+async function settings(){
+  egoProfileCatalog=[];ownerCatalog=[];ownerAccounts=[];settingsOwner='';
+  settingsPositions=[];settingsPositionCounter=0;
+  const savedPositions=positionList(data).filter(item=>validPositionId(item.id));
+  settingsPositions=savedPositions.length
+    ?savedPositions.map(item=>({id:item.id,name:item.name}))
+    :[{id:createPositionId(),name:'采购位 1'}];
+  modal('settings','采购人、账号与 Ego Lite Profile',
+    `<p class="tip">先从采购平台定位人名，再添加采购位，并为每个采购位选择该人名下的 Steam 账号与独立的 Ego Lite Profile。默认一个采购位，可按需增加、改名或删除。</p>
+    <section class="owner-picker" aria-label="采购人与平台账号">
+      <label class="ego-field"><span>1. 定位人名</span><input id="ownerSearch" class="ego-input" type="search" placeholder="输入人名进行搜索" autocomplete="off" maxlength="80" disabled></label>
+      <label class="ego-field"><span>2. 选择采购人</span><select id="ownerSelect" aria-label="采购人" disabled><option value="">正在读取采购人…</option></select></label>
+    </section>
+    <div id="owner-accounts" class="owner-accounts" aria-live="polite"><p class="hint">正在读取平台人员与账号…</p></div>
+    <div id="settings-body"></div><div id="map-note"></div>
+    <p class="hint">账号和状态实时读取自 <a href="https://steam.jzxhnh.com/" target="_blank" rel="noopener noreferrer">steam.jzxhnh.com</a>。一个账号和一个 Profile 都只能绑定一个采购位。Ego Lite 会在后台新建任务空间，空间名称会注明账号、采购位、Profile 和用途。新增、删除、改名或换绑会让旧页面的草稿和核对失效。采购台不会读取、保存或自动续期令牌。</p>`,
+    `${cancel}<button class="primary" data-act="save-settings" disabled>保存设置</button>`);
+  await loadSettingsCatalogs();
+}
+function addSettingsPosition(){
+  if(settingsPositions.length>=MAX_POSITIONS)return errorForm(`最多可配置 ${MAX_POSITIONS} 个采购位。`);
+  const preserve=captureSettingsDraft();
+  const id=createPositionId();
+  settingsPositions=[...settingsPositions,{id,name:nextPositionName()}];
+  preserve.positions=settingsPositions.map(item=>({...item}));
+  preserve.accounts[id]='';preserve.profiles[id]='';
+  if(ownerAccounts.length)renderOwnerAccounts();
+  settingsRows(preserve);mapWarning();
+  const field=$(`[data-position-name="${id}"]`);
+  if(field){field.focus();field.select();}
+}
+function removeSettingsPosition(id){
+  if(settingsPositions.length<=1)return errorForm('至少需要保留一个采购位。');
+  const preserve=captureSettingsDraft();
+  settingsPositions=settingsPositions.filter(item=>item.id!==id);
+  delete preserve.accounts[id];delete preserve.profiles[id];
+  preserve.positions=settingsPositions.map(item=>({...item}));
+  if(ownerAccounts.length)renderOwnerAccounts();
+  settingsRows(preserve);mapWarning();
 }
 async function saveSettings(){
-  const next=bindings();
-  if(JSON.stringify(data.bindings)===JSON.stringify(next))return closeModal();
-  if(hasDrafts()){ $('#dialogError').innerHTML=alertBox('还有未提交的草稿，请先提交或清空草稿，再更改账号关联。','danger');return; }
-  const result=await api('bindings',{bindings:next,revision:data.revision});
-  baskets.clear();Object.assign(data,{bindings:result.bindings,revision:result.revision,reminders:result.reminders,reminderRevision:result.reminderRevision});revision=data.revision;closeModal();chooseAccount(selected);toast('浏览器设置已保存，已重置换绑账号的提醒');
+  const problem=settingsProblem();
+  if(problem)return errorForm(problem);
+  const positions=positionsFromDom();
+  settingsPositions=positions.map(item=>({...item}));
+  const currentAccounts=bindings(),currentProfiles=profiles();
+  const selectedAccounts=Object.fromEntries(positions.map(item=>[item.id,currentAccounts[item.id]]));
+  const nextProfiles=Object.fromEntries(positions.map(item=>[item.id,currentProfiles[item.id]||'']));
+  const savedPositions=positionList(data).map(item=>({id:item.id,name:item.name}));
+  const savedProfiles=Object.fromEntries(savedPositions.map(({id})=>[id,data.egoProfiles?.[id]||'']));
+  const savedAccounts=Object.fromEntries(savedPositions.map(({id})=>[id,data.bindings?.[id]||'']));
+  if(data.owner===settingsOwner&&JSON.stringify(savedPositions)===JSON.stringify(positions)&&
+    JSON.stringify(savedAccounts)===JSON.stringify(selectedAccounts)&&
+    JSON.stringify(savedProfiles)===JSON.stringify(nextProfiles))return closeModal();
+  if(hasDrafts()){ $('#dialogError').innerHTML=alertBox('还有未提交的草稿，请先提交或清空草稿，再更改采购人或账号关联。','danger');return; }
+  const result=await api('bindings',{revision:data.revision,owner:settingsOwner,positions,selectedAccounts,bindings:selectedAccounts,egoProfiles:nextProfiles});
+  baskets.clear();drafts.clear();preferredBrowsers.clear();
+  Object.assign(data,{owner:result.owner,positions:result.positions,selectedAccounts:result.selectedAccounts,bindings:result.bindings,egoProfiles:result.egoProfiles,revision:result.revision,reminders:result.reminders,reminderRevision:result.reminderRevision});
+  revision=data.revision;selected=result.bindings[result.positions[0]?.id]||Object.values(result.bindings)[0];closeModal();
+  await sync(true,true);
+  if(online){
+    if(!account())chooseAccount(data.accounts.find(a=>a.next&&!a.disabled)?.id||data.accounts[0]?.id);
+    if(page==='refunds')refundPanel.render(data);
+    toast('采购人、Steam 账号与 Ego 设置已保存，已读取最新平台数据');
+  }
+}
+async function openEgoLogin(slot){
+  const saved=data.egoProfiles?.[slot]||'';
+  if(!saved)return errorForm('请先为这个采购位选择 Ego Lite Profile 并保存。');
+  if(profiles()[slot]!==saved)return errorForm('请先保存 Ego Profile 设置，再打开 Steam 登录。');
+  await withOpening(async()=>{
+    await api('egoLogin',{revision:data.revision,browser:slot});
+    const profile=egoProfileCatalog.find(profile=>profile.id===saved);
+    toast(`已在 Ego Lite「${profile?.name||saved}」中打开 Steam 登录；任务空间会标明账号与采购位，请手动完成登录。采购台不会读取或续期令牌。`);
+  });
 }
 async function store(ack=false){
   const g=game();
   if(!ack)shopRef=ref();
-  if((g.purchaseWarning||data.reminders?.[browser])&&!ack) return modal('store','打开 Steam 商店',`${identity(account(),browser)}${reminder(data,browser,false)}<p class="store-game">${esc(g.name)} · ${price(g)}</p>${g.purchaseWarning?alertBox(g.purchaseWarning):''}<p class="hint">只打开商品详情。购买前请在 Steam 内核对登录账号。</p>`,`${cancel}<button class="primary" data-act="continue-store">只打开商店 ${icon('link',16)}</button>`);
+  if((g.purchaseWarning||data.reminders?.[browser])&&!ack) return modal('store','打开 Steam 商店',`${identity(account(),browser,data)}${reminder(data,browser,false)}<p class="store-game">${esc(g.name)} · ${price(g)}</p>${g.purchaseWarning?alertBox(g.purchaseWarning):''}<p class="hint">只打开商品详情。购买前请在 Steam 内核对登录账号。</p>`,`${cancel}<button class="primary" data-act="continue-store">${esc(positionName(data,browser))} · ${suffix(account().username)} 只打开商店 ${icon('link',16)}</button>`);
   const chosen=shopRef;
   await api('store',{...chosen,ack});
-  closeModal();toast(`已用 ${browsers[chosen.browser]} 打开，请核对 ${chosen.username}`);
+  closeModal();toast(`已用 ${positionName(data,chosen.browser)} 打开，请核对 ${chosen.username}`);
 }
 function errorForm(text){
   if(dialog.open && $('#dialogError'))$('#dialogError').innerHTML=alertBox(text,'danger');
@@ -758,8 +1227,8 @@ async function sync(force=false,reset=false) {
       $('#loading').hidden=true;
       $('#notice').innerHTML=data.localTest?alertBox('本地演示环境 · 本页不会写入实际采购平台。','neutral'):'';
       if(first){
-        chooseAccount(data.accounts.find(a=>a.next&&!a.disabled)?.id||data.accounts[0].id);view('home');
         const mode=new URLSearchParams(location.search).get('mode');
+        chooseAccount(data.accounts.find(a=>a.next&&!a.disabled)?.id||data.accounts[0].id);view(initialView(mode),false);
         if(mode==='quick')showQuick();
         if(mode==='multi')toggleBatch();
         if(mode==='reminders')showNotes();
@@ -773,14 +1242,28 @@ async function sync(force=false,reset=false) {
           }
         }
         if(page==='history')renderHistory();
-        if(changed){browser=preferred(selected);if(dialog.open&&modalKind!=='notes')closeModal();toast('浏览器设置有变化，已同步。请重新核对。',true);}
+        if(page==='refunds')refundPanel.render(data);
+        if(changed){
+          browser=preferred(selected);
+          if(dialog.open){
+            if(modalKind==='multi-store')markStoreModalStale('Ego 设置或账号绑定已变化，请关闭本页后重新核对。');
+            else if(!['notes','multi-store-result'].includes(modalKind))closeModal();
+          }
+          toast('Ego 设置有变化，已同步。请重新核对。',true);
+        }
         const g=game();
         if(dialog.open&&modalKind==='store'&&(g?.version!==shopRef?.version||g?.purchaseWarning!==previous?.purchaseWarning))closeModal();
-        if(edited&&dialog.open&&modalKind!=='notes'){closeModal();toast('购买提醒已变化，请重新核对。',true);}
+        if(edited&&dialog.open){
+          if(modalKind==='multi-store')markStoreModalStale('购买提醒已变化，请关闭本页后重新核对。');
+          else if(!['notes','multi-store-result'].includes(modalKind)){closeModal();toast('购买提醒已变化，请重新核对。',true);}
+        }
         if(multi()&&!reset) {
           const after=batchSignature();
           if(after!==priorBatch||changed||edited){
-            if(dialog.open&&['pair-confirm','order-confirm','multi-store'].includes(modalKind))closeModal();
+            if(dialog.open){
+              if(modalKind==='multi-store')markStoreModalStale('平台清单或账号状态已变化，请关闭本页后重新核对。');
+              else if(['pair-confirm','order-confirm'].includes(modalKind))closeModal();
+            }
             renderComposer();
           }
         } else if(!g||!account()||reset){chooseAccount(selected);}
@@ -789,10 +1272,13 @@ async function sync(force=false,reset=false) {
           if(dirty(draft())) {filter='all';query='';$('#search').value='';renderComposer();}
           else chooseAccount(selected);
         }
-        else if(changed||edited||previous?.version!==g.version||pending(g.appid)||old.journal.length!==data.journal.length||old.journal.some(e=>e.state==='pending')){
+        else if(changed||edited||previous?.version!==g.version||pending(g.appid,selected)||old.journal.length!==data.journal.length||old.journal.some(e=>e.state==='pending')){
           if(dialog.open&&modalKind==='confirm')closeModal();
           makeDraft(g);renderComposer();
         } else if(previous?.purchaseWarning!==g.purchaseWarning && !dirty(draft())){renderComposer();}
+        else if(previous?.refund?.revision!==g.refund?.revision){
+          const tag=$('.desk-refund-detail .desk-refund-tag');if(tag)tag.outerHTML=refundTag(g);
+        }
         renderAccounts();renderFilters();renderRows();
       }
       if(data.journal.some(e=>e.state==='pending'))$('#notice').insertAdjacentHTML('beforeend','<button class="notice-link" data-act="history">有提交待核实，查看记录 '+icon('arrow',15)+'</button>');
@@ -821,7 +1307,8 @@ async function action(btn){
   if(act==='refresh'){await sync(true);if(online)toast('清单已同步');return;}
   if(!data)return;
   switch(act){
-    case 'home':case 'history':view(act);break;
+    case 'home':case 'history':case 'refunds':view(act);break;
+    case 'refund-game':view('refunds');refundPanel.showGame(selected,appid);break;
     case 'account':if(selected!==id){
       const keepMulti=multi();
       chooseAccount(id);
@@ -864,11 +1351,16 @@ async function action(btn){
     case 'pair-review':await reviewPair();break;
     case 'pair-commit':await submitPair();break;
     case 'result-history':closeModal();view('history');break;
-    case 'settings':settings();break;
+    case 'settings':await settings();break;
+    case 'settings-refresh-accounts':await refreshSettingsAccounts();break;
+    case 'add-position':addSettingsPosition();break;
+    case 'remove-position':removeSettingsPosition(id);break;
     case 'save-settings':await saveSettings();break;
+    case 'ego-login':await openEgoLogin(id);break;
     case 'close':closeModal();break;
     case 'copy':await navigator.clipboard.writeText(game().appid);toast('已复制 AppID');break;
     case 'upload':$('#files')?.click();break;
+    case 'retry-scan':await retryScans();break;
     case 'remove':{const d=currentDraft();d.photos.splice(Number(id),1);d.error='';autofill(d,multi()?basket().games:[game()]);if(!d.photos.length&&!d.amount)d.touched=false;renderPhotos();updateButton();renderAccounts();renderRows();break;}
     case 'preview':modal('preview','支付凭证预览',`<img class="preview-image" alt="支付截图" src="${currentDraft().photos[Number(id)].data}">`);break;
     case 'price-choice':case 'use-price':{
@@ -888,16 +1380,41 @@ document.addEventListener('click',e=>{
 });
 $('a.brand').addEventListener('click',e=>{e.preventDefault();if(data)view('home');});
 document.addEventListener('input',e=>{
+  if(e.target.id==='ownerSearch'){
+    if(!dialog.open||modalKind!=='settings')return;
+    const matches=fillOwnerOptions(e.target.value);
+    const exact=matches.find(item=>item.owner===e.target.value.trim());
+    if(exact&&exact.owner!==settingsOwner)loadOwnerAccounts(exact.owner);
+    return;
+  }
+  if(e.target.hasAttribute('data-position-name')){
+    if(!dialog.open||modalKind!=='settings')return;
+    const position=settingsPositions.find(item=>item.id===e.target.dataset.positionName);
+    if(position)position.name=e.target.value;
+    const error=$('#dialogError');if(error)error.innerHTML='';
+    mapWarning();syncEgoLoginButtons();
+    return;
+  }
   if(e.target.id==='search'){
     query=e.target.value.trim().replace(/^https?:\/\/store\.steampowered\.com\/app\/(\d+).*$/i,'$1');renderFilters();renderRows(true);alignSelection();
   }
   if(order()&&e.target.hasAttribute('data-order-part')){
     const d=order(),i=Number(e.target.dataset.orderPart);
     d.parts[i]=e.target.value.trim();d.edits.set(basket().games[i].appid,d.parts[i]);d.partsEdited=true;
+    const g=basket().games[i],amount=convert(d.parts[i]);
+    e.target.closest('.part-input')?.classList.toggle('changed',amount!==null&&amount!==g.price);
+    const delta=e.target.closest('.order-line')?.querySelector(`[data-order-delta="${i}"]`);
+    if(delta)delta.innerHTML=priceDelta(amount,g.price,g.currency);
     updateOrderFields();return;
   }
   if(e.target.hasAttribute('data-part') && pair()){
-    const d=pair();d.parts[Number(e.target.dataset.part)]=e.target.value.trim();d.partsEdited=true;$('#formError').innerHTML='';renderPhotos();updateButton();renderRows();renderAccounts();
+    const d=pair(),i=Number(e.target.dataset.part),g=basket().games[i];
+    d.parts[i]=e.target.value.trim();d.partsEdited=true;
+    const amount=convert(d.parts[i]);
+    $('#formError').innerHTML='';
+    const delta=document.querySelector(`[data-part-delta="${i}"]`);
+    if(delta)delta.innerHTML=priceDelta(amount,g.price,g.currency);
+    renderPhotos();updateButton();renderRows();renderAccounts();
   }
   if(e.target.id==='amount'){
     if(order()){
@@ -917,9 +1434,38 @@ document.addEventListener('change',e=>{
   }
   if(el.id==='ack')$('[data-act="commit"],[data-act="pair-commit"],[data-act="order-commit"]').disabled=!el.checked;
   if(el.id==='switchBrowser'){browser=el.value;preferredBrowsers.set(selected,browser);if(multi())basket().browser=browser;else makeDraft(game());renderComposer();}
+  if(el.id==='ownerSearch'){
+    if(!dialog.open||modalKind!=='settings')return;
+    const matches=ownerMatches(el.value),exact=matches.find(item=>item.owner===el.value.trim());
+    const picked=exact||(matches.length===1?matches[0]:null);
+    if(picked&&picked.owner!==settingsOwner)loadOwnerAccounts(picked.owner);
+    else if(picked){const select=$('#ownerSelect');if(select)select.value=picked.owner;}
+    return;
+  }
+  if(el.id==='ownerSelect'){
+    if(!dialog.open||modalKind!=='settings')return;
+    const owner=el.value;
+    if(owner&&owner!==settingsOwner)loadOwnerAccounts(owner);
+    else if(owner)settingsOwner=owner;
+    return;
+  }
   if(el.hasAttribute('data-quick'))updateQuick();
   if(el.id==='historyFilter'){selectedHistory=el.value;renderHistory();}
-  if(el.hasAttribute('data-bind'))mapWarning();
+  if(el.hasAttribute('data-bind')||el.hasAttribute('data-profile')){
+    if(el.hasAttribute('data-bind')){
+      const profileSelect=$(`[data-profile="${el.dataset.bind}"]`);
+      if(profileSelect&&profileSelect.dataset.profileAccount!==el.value){
+        const savedAccount=data.owner===settingsOwner?data.bindings?.[el.dataset.bind]:'';
+        const savedProfile=data.egoProfiles?.[el.dataset.bind]||'';
+        profileSelect.value=el.value&&el.value===savedAccount?savedProfile:'';
+        profileSelect.dataset.profileAccount=el.value;
+      }
+      if(profileSelect)profileSelect.disabled=!el.value;
+    }
+    const error=$('#dialogError');if(error)error.innerHTML='';
+    mapWarning();
+    syncEgoLoginButtons();
+  }
 });
 document.addEventListener('paste',e=>{
   if(!data||page!=='home'||dialog.open)return;
@@ -933,8 +1479,9 @@ for(const ev of ['dragover','drop','dragleave'])document.addEventListener(ev,e=>
   if(ev==='drop'&&within){const slot=e.target.closest('[data-slot]')?.dataset.slot;receiveFiles([...e.dataTransfer.files],slot==null?undefined:Number(slot));}
 });
 document.addEventListener('keydown',e=>{
-  if(!data||dialog.open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
+  if(!data||$('dialog[open]')||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
   if(e.key==='/'&&page==='home'){e.preventDefault();$('#search').focus();}
+  if(e.key==='/'&&page==='refunds'){e.preventDefault();refundPanel.focusSearch();}
 });
 dialog.addEventListener('cancel',e=>{e.preventDefault();closeModal();});
 window.addEventListener('beforeunload',e=>{if(sending||hasDrafts()){e.preventDefault();e.returnValue='';}});

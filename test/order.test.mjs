@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { makeServer } from '../server.mjs';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 // 两张独立的合成像素图。服务、持久化和 OCR 均只使用本测试的内存数据。
 const detailImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -16,7 +16,7 @@ const ids = names.map((_, i) => gameId(i));
 const refused = promise => assert.rejects(promise, err => err.status >= 400 && err.status < 500);
 
 async function setup({first = 'COMPLETED', titles = names, listed = prices, amounts = listed, start = 1, changeText} = {}) {
-  const platform = makePlatform(), storage = repository();
+  const platform = makePlatform(), storage = seedLegacyPositions(repository());
   const [owner, other] = platform.data.accounts;
   const [unpaid, , registered] = owner.games;
   const rows = owner.games = titles.map((name, i) => {
@@ -87,6 +87,107 @@ test('合成明细可识别六个 AppID 及 191 元合计，确认图只含账�
   }
   assert.deepEqual(proof.lines, []);
   assert.deepEqual(writes, []);
+});
+
+test('六款按最终结算价回填，OCR 账号 0/o 混淆可唯一纠正，真正不同账号仍拦截', async () => {
+  const listed = [1500, 1100, 1240, 1050, 700, 900];
+  const settled = [1500, 1100, 1240, 1050, 350, 603];
+  const titles = ['FallenCore', '城市生存计划', "Aspire: Ina's Tale", 'LOUD', 'RunBean Galactic', '挂机神话'];
+  const {desk, input, writes} = await setup({
+    first: 'WAIT_BUY', titles, listed, amounts: settled,
+    changeText: (texts, username) => {
+      const ocrName = username.replaceAll('0', 'o');
+      texts.detail = `${texts.detail.replaceAll(username, ocrName)}
+支付方式：
+支付宝 （更改）
+我同意《Steam 订户协议》中的条款。`;
+      texts.proof = texts.proof.replaceAll(username, ocrName);
+    },
+  });
+  const data = await desk.state(), account = data.accounts.find(row => row.id === input.account);
+  const [detail, proof] = await Promise.all(input.images.map(image => desk.scan({image})));
+  assert.deepEqual(detail.usernames, [account.username]);
+  assert.deepEqual(detail.lines, settled.map((amount, i) => ({appid:ids[i], amount})));
+  assert.deepEqual(detail.finals, [5843]);
+  assert.equal(detail.checkout, true);
+  assert.equal(detail.confirmation, false);
+  assert.deepEqual(proof.usernames, [account.username]);
+
+  const {newOrder, reprice, orderStatus, pricingMessage} = await import('../public/order-view.js');
+  const d = newOrder();
+  d.photos = [{data:input.images[0], scan:detail}, null];
+  const basket = {browser:'safari', games:account.games, order:d, revision:data.revision};
+  reprice(basket);
+  assert.deepEqual(d.parts, settled.map(money));
+  assert.equal(d.amount, '58.43');
+  const partial = orderStatus(data, account, basket);
+  assert.equal(partial.error, '');
+  assert.equal(partial.canReview, false);
+  const message = pricingMessage(d, account.games, partial);
+  assert.match(message, /已按最终结算价更新 6 款实付/);
+  assert.match(message, /¥58\.43/);
+  assert.match(message, /逐款合计 ¥58\.43 与最终结算一致/);
+  assert.match(message, /少 ¥6\.47/);
+
+  d.photos[1] = {data:input.images[1], scan:proof};
+  reprice(basket);
+  const ready = orderStatus(data, account, basket);
+  assert.equal(ready.error, '');
+  assert.equal(ready.canReview, true);
+  assert.deepEqual(d.parts, settled.map(money));
+  assert.equal(d.amount, '58.43');
+  assert.match(pricingMessage(d, account.games, ready), /已按最终结算价更新 6 款实付/);
+  const wrong = {...d, photos:[
+    {data:input.images[0], scan:{...detail, usernames:['deskuser4108']}},
+    {data:input.images[1], scan:proof},
+  ]};
+  assert.match(orderStatus(data, account, {...basket, order:wrong}).error, /不同/);
+
+  const report = await desk.orderReview(input);
+  assert.equal(report.total, 5843);
+  assert.match(report.warnings.join(), /页面合计 ¥64\.90.*¥58\.43.*少 ¥6\.47/);
+  await refused(submit(desk, input, report.ticket));
+  const confirmed = await desk.orderReview(input);
+  const result = await submit(desk, input, confirmed.ticket, {ack:true});
+  assert.equal(result.ok, true);
+  assert.equal(writes.length, 1);
+  checkUpload(writes[0], 0, settled[0]);
+});
+
+test('逐款识别价合计与最终结算不一致或缺失时，不自动回填并明确提示', async () => {
+  const listed = [1500, 1100, 1240, 1050, 700, 900];
+  const settled = [1500, 1100, 1240, 1050, 350, 603];
+  const titles = ['FallenCore', '城市生存计划', "Aspire: Ina's Tale", 'LOUD', 'RunBean Galactic', '挂机神话'];
+  for (const mode of ['sum', 'missing']) {
+    const {desk, input} = await setup({
+      first: 'WAIT_BUY', titles, listed, amounts: settled,
+      changeText: texts => {
+        if (mode === 'sum') texts.detail = texts.detail.replace('RunBean Galactic ¥3.50', 'RunBean Galactic ¥3.40');
+        else texts.detail = texts.detail.replace(/^RunBean Galactic.*\n/m, '');
+      },
+    });
+    const data = await desk.state(), account = data.accounts.find(row => row.id === input.account);
+    const [detail, proof] = await Promise.all(input.images.map(image => desk.scan({image})));
+    assert.deepEqual(detail.finals, [5843]);
+    assert.equal(detail.lines.length, mode === 'sum' ? 6 : 5);
+    const {newOrder, reprice, orderStatus, pricingMessage} = await import('../public/order-view.js');
+    const d = newOrder();
+    d.photos = [{data:input.images[0], scan:detail}, {data:input.images[1], scan:proof}];
+    const basket = {browser:'safari', games:account.games, order:d, revision:data.revision};
+    reprice(basket);
+    assert.deepEqual(d.parts, listed.map(money));
+    assert.equal(d.amount, '58.43');
+    const status = orderStatus(data, account, basket);
+    assert.equal(status.canReview, false);
+    const message = pricingMessage(d, account.games, status);
+    if (mode === 'sum') assert.match(message, /截图逐款合计 ¥58\.33，与最终结算 ¥58\.43 不一致/);
+    else assert.match(message, /截图逐款金额未完整识别，无法与最终结算 ¥58\.43 对账/);
+
+    d.parts = settled.map(money);
+    const corrected = orderStatus(data, account, basket);
+    assert.equal(corrected.canReview, true);
+    assert.match(pricingMessage(d, account.games, corrected), mode === 'sum' ? /不一致/ : /未完整识别/);
+  }
 });
 
 test('六款合计 191 元，跳过已完成首款，每次只上传一份确认图，逐项回读后沿用原始订单', async () => {
@@ -624,4 +725,22 @@ test('订单明细错号、放反、少图都不能提交，结算少一分自�
   const status=orderStatus(data,a,b);assert.equal(status.canReview,true);
   assert.match(pricingMessage(d,b.games,status),/少 ¥0\.01/);
   assert.deepEqual(writes,[]);
+});
+
+test('订单逐款和总额标注价差，并提供重新识别按钮',async()=>{
+  const {orderPanel}=await import('../public/order-view.js');
+  const plain=html=>html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
+  const {desk}=await setup({first:'WAIT_BUY'});
+  const data=await desk.state(),a=data.accounts[0],games=a.games.slice(0,2);
+  const d={photos:[{data:'detail',scan:{lines:[],finals:[]}},{data:'proof',scan:{confirmation:true,lines:[],finals:[4500],usernames:[a.username]}}],
+    loading:0,edits:new Map(),amount:'45.00',parts:['20.00','25.00'],touched:false,error:'',fixedPrices:false};
+  const b={browser:'safari',games,order:d,revision:data.revision};
+  const status={current:games,step:{done:[],blocked:''},valid:true,conflict:'',split:'',error:'',count:2,canRematch:false,canReview:true,detail:d.photos[0].scan,proof:d.photos[1].scan,waiting:''};
+  const html=orderPanel(data,a,b,status);
+  assert.match(html,/data-act="retry-scan"/);
+  assert.match(html,/重新识别/);
+  assert.match(html,/part-input changed/);
+  assert.match(html,/amount-input changed/);
+  assert.match(plain(html),/First Game.*参考 ¥22\.00.*少 ¥2\.00/);
+  assert.match(plain(html),/订单实付总额 比参考合计少 ¥2\.00/);
 });

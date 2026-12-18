@@ -13,10 +13,12 @@ export function orderPrices(games,detail,proof){
   const receipt=orderAmounts(games,proof?[proof]:[],null);
   const total=proof?receipt.auto:bill.auto;
   const lines=games.map(g=>bill.forItem(g.appid));
-  const useLines=total!==null && total!==bill.expected && lines.every(ns=>ns.length===1 && ns[0]>0) &&
-    lines.reduce((sum,ns)=>sum+ns[0],0)===total && (!bill.explicit || bill.auto===total);
-  const prices=games.map((g,i)=>g.paid??(useLines?lines[i][0]:g.price));
-  return {bill,receipt,total,prices};
+  const values=lines.map(ns=>ns.length===1&&ns[0]>0?ns[0]:null);
+  const lineTotal=values.every(n=>n!==null)?values.reduce((sum,n)=>sum+n,0):null;
+  const lineMismatch=total!==null && lines.some(ns=>ns.length>0) && lineTotal!==total;
+  const useLines=total!==null && total!==bill.expected && lineTotal===total && (!bill.explicit || bill.auto===total);
+  const prices=games.map((g,i)=>g.paid??(useLines?values[i]:g.price));
+  return {bill,receipt,total,prices,lineTotal,lineMismatch};
 }
 export function orderConflict(account,games,detail,proof){
   for(const scan of [detail,proof]){

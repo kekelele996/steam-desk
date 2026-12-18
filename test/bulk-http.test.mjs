@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeServer } from '../server.mjs';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 const host = '127.0.0.1';
 const empty = { safari: '', chrome: '', ego: '' };
@@ -15,8 +15,9 @@ const notes = { safari: '先核对尾号 4100', chrome: '核对 Chrome 账号', 
 const product = id => `https://store.steampowered.com/app/${id}/`;
 
 // 每项测试独立使用临时目录和本机随机端口。所有外部操作都替换为本地记录。
-async function fixture(t) {
+async function fixture(t, {egoProfiles=[]}={}) {
   const directory = await mkdtemp(join(tmpdir(), 'steam-bulk-test-'));
+  seedLegacyPositions(repository(directory));
   const platform = makePlatform(), launches = [];
   let server;
   async function close() {
@@ -32,10 +33,13 @@ async function fixture(t) {
     await close();
     const desk = createDesk({
       storage: repository(directory), platform,
-      launch: async (bundle, urls) => { launches.push({ bundle, urls }); },
+      launch: async (browser, urls) => {
+        launches.push({ browser, urls });
+        return { ok: true, profileId: `Profile-${browser}`, count: urls.length, name: `测试任务空间 · ${browser}` };
+      },
       recognize: async () => assert.fail('此流程不需要识别凭证'),
     });
-    server = makeServer({ desk, localTest: true, art: async () => null });
+    server = makeServer({ desk, localTest: true, art: async () => null, listEgoProfiles: async () => egoProfiles });
     server.listen(0, host);
     await once(server, 'listening');
     assert.equal(server.address().address, host);
@@ -67,6 +71,33 @@ async function fixture(t) {
   return { platform, launches, restart, api, state: () => api('state?refresh=1') };
 }
 
+test('Ego Profile 映射按版本保存并重启回读，重复 Profile 与旧版本请求都拒绝', async t => {
+  const { api, state, restart, launches } = await fixture(t, { egoProfiles: [
+    { id: 'Profile 4', name: '账号一', isDefault: false },
+    { id: 'Profile 5', name: '账号二', isDefault: false },
+    { id: 'Profile 6', name: '账号三', isDefault: false },
+  ] });
+  const initial = await state();
+  assert.deepEqual(initial.egoProfiles, empty);
+  assert.equal((await api('egoProfiles')).profiles.length, 3);
+  const profiles = { safari: 'Profile 4', chrome: 'Profile 5', ego: 'Profile 6' };
+  const saved = await api('bindings', { revision: initial.revision, bindings: initial.bindings, egoProfiles: profiles });
+  assert.equal(saved.revision, initial.revision + 1);
+  assert.deepEqual(saved.egoProfiles, profiles);
+  await restart();
+  const loaded = await state();
+  assert.deepEqual(loaded.egoProfiles, profiles);
+  await api('bindings', {
+    revision: loaded.revision, bindings: loaded.bindings,
+    egoProfiles: { ...profiles, chrome: 'Profile 4' },
+  }, true);
+  const after = await state();
+  assert.deepEqual(after.egoProfiles, profiles);
+  assert.equal(after.revision, loaded.revision);
+  await api('stores', { ...selection(loaded), revision: initial.revision }, true);
+  assert.deepEqual(launches, []);
+});
+
 function selection(state, browser = 'safari', indices = [0, 1]) {
   const account = state.accounts.find(a => a.id === state.bindings[browser]);
   const items = indices.map(i => {
@@ -83,15 +114,17 @@ test('同号多选仅调用一次指定浏览器，单款免费和付费都能�
   const { api, state, launches } = await fixture(t);
   const snapshot = await state();
   const paid = selection(snapshot);
-  await api('stores', paid);
+  const opened = await api('stores', paid);
+  assert.equal(opened.count, 2);
+  assert.equal(opened.task, '测试任务空间 · safari');
   await api('stores', selection(snapshot, 'chrome', [0]));
   await api('stores', selection(snapshot, 'ego', [1]));
   await api('stores', { ...paid, cart: true });
   assert.deepEqual(launches, [
-    { bundle: 'com.apple.Safari', urls: [product('1701330'), product('9000602')] },
-    { bundle: 'com.google.Chrome', urls: [product('9000911')] },
-    { bundle: 'com.citrolabs.ego.lite', urls: [product('9000322')] },
-    { bundle: 'com.apple.Safari', urls: ['https://store.steampowered.com/cart/'] },
+    { browser: 'safari', urls: [product('1701330'), product('9000602')] },
+    { browser: 'chrome', urls: [product('9000911')] },
+    { browser: 'ego', urls: [product('9000322')] },
+    { browser: 'safari', urls: ['https://store.steampowered.com/cart/'] },
   ]);
   assert.deepEqual((await state()).journal, []);
 });
@@ -111,7 +144,7 @@ test('同号免费和付费可混选，八款恰好允许，空清单及九款�
   assert.equal(launches.length, 0);
   const items = all.items.slice(0, 8);
   await api('stores', { ...all, items });
-  assert.deepEqual(launches, [{ bundle: 'com.apple.Safari', urls: items.map(i => product(i.appid)) }]);
+  assert.deepEqual(launches, [{ browser: 'safari', urls: items.map(i => product(i.appid)) }]);
 });
 
 test('未确认、条目重复、账号或浏览器不符、跨账号、版本失效、非待购均整批拒绝', async t => {

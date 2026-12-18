@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDesk, repository } from '../lib/desk.mjs';
-import { BROWSERS, normalize } from '../lib/platform.mjs';
-import { makePlatform } from './platform-fixture.mjs';
+import { normalize } from '../lib/platform.mjs';
+import { legacySelected, makePlatform, seedLegacyPositions } from './platform-fixture.mjs';
 
 // 两张独立的微型 PNG。只向内存平台写入，文字识别和打开浏览器也全部替换。
 const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -13,7 +13,7 @@ const pending = { code: 'pending' };
 
 function setup(text = '') {
   const platform = makePlatform();
-  const storage = repository();
+  const storage = seedLegacyPositions(repository());
   const launches = [];
   let time = Date.UTC(2026, 11, 1), scans = 0;
   const options = {
@@ -169,7 +169,9 @@ test('浏览器重新绑定使旧窗口、原核对及跨账号操作失效，�
   const current = await desk.state();
   await assert.rejects(desk.review({ ...input, revision: current.revision }), /对应关系/);
   await desk.store(draft(current, 'chrome'));
-  assert.deepEqual(launches, [[BROWSERS.chrome.bundle, 'https://store.steampowered.com/app/1701330/']]);
+  assert.deepEqual(launches, [['chrome', 'https://store.steampowered.com/app/1701330/', {
+    owner: '示例采购人', username: 'deskuser4100',
+  }]]);
   assert.equal(writes.length, 0);
 });
 
@@ -190,7 +192,8 @@ test('两分钟后必须重新核对，未确认及已经使用的票据都不�
 
 test('截图识别未结束时修改账号绑定，迟到的识别结果不能生成可用核对单', async () => {
   const platform = makePlatform(), started = Promise.withResolvers(), ocr = Promise.withResolvers();
-  const desk = createDesk({ platform, recognize: () => { started.resolve(); return ocr.promise; } });
+  const desk = createDesk({ platform, storage: seedLegacyPositions(repository()),
+    recognize: () => { started.resolve(); return ocr.promise; } });
   const state = await desk.state();
   const review = desk.review(draft(state));
   await started.promise;
@@ -241,11 +244,11 @@ test('采购人、重复 AppID、相似登录名、损坏的历史凭证和未�
   a.games[1].payment_proofs_json = '{';
   a.games[2].status = 'UNKNOWN';
   c.username = a.username;
-  const invalid = normalize(data).accounts;
+  const invalid = normalize(data, { selectedAccounts: legacySelected }).accounts;
   assert.ok(invalid[0].disabled && invalid[2].disabled);
   assert.equal(invalid[1].games[0].mode, null);
   c.username = makePlatform().data.accounts[2].username;
-  assert.deepEqual(normalize(data).accounts[0].games.map(g => g.mode), [null, null, null, null]);
+  assert.deepEqual(normalize(data, { selectedAccounts: legacySelected }).accounts[0].games.map(g => g.mode), [null, null, null, null]);
 });
 
 test('识别出相似账号、多个账号或错误 AppID 必须换图，不能只点确认', async () => {
@@ -419,8 +422,8 @@ test('平台只报告失败而数据未变时保持待核实，不自动重试�
 
 test('免费排队不占付费额度，两款都不超过 20 元、同为人民币且步骤相邻才允许连买', () => {
   const data = makePlatform().data;
-  const warning = () => normalize(data).accounts[2].games[1].purchaseWarning;
-  assert.equal(normalize(data).accounts[0].games[0].purchaseWarning, '');
+  const warning = () => normalize(data, { selectedAccounts: legacySelected }).accounts[2].games[1].purchaseWarning;
+  assert.equal(normalize(data, { selectedAccounts: legacySelected }).accounts[0].games[0].purchaseWarning, '');
   const [prev, next] = data.accounts[2].games;
   prev.live_price = prev.actual_paid_amount = next.live_price = 20;
   assert.equal(warning(), '');
@@ -456,4 +459,52 @@ test('80 元边界、未轮到、排队变化会提醒，商店在确认提醒�
   raw[0].games[2].status = 'DOWNLOADING';
   await assert.rejects(desk.submit(confirmed), /变更|提示/);
   assert.equal(writes.length, 0);
+});
+
+test('普通扫描命中缓存，重新识别会强制走多引擎并覆盖缓存', async () => {
+  let calls = 0, thorough = 0;
+  const desk = createDesk({
+    platform: makePlatform(), storage: seedLegacyPositions(repository()),
+    recognize: async (buffer, options = {}) => {
+      calls++;
+      if (options.thorough) thorough++;
+      return { available: true, text: calls === 1
+        ? 'deskuser4100\nApp ID: 1701330\n实付 20.30 元'
+        : 'deskuser4100\nApp ID: 1701330\n实付 20.40 元' };
+    },
+    launch: async () => {},
+  });
+  const first = await desk.scan({ image });
+  assert.equal(calls, 1);
+  assert.deepEqual(first.finals, [2030]);
+  const cached = await desk.scan({ image });
+  assert.equal(calls, 1);
+  assert.deepEqual(cached.finals, [2030]);
+  const retried = await desk.scan({ image, retry: true });
+  assert.equal(calls, 2);
+  assert.equal(thorough, 1);
+  assert.deepEqual(retried.finals, [2040]);
+  const refreshed = await desk.scan({ image });
+  assert.equal(calls, 2);
+  assert.deepEqual(refreshed.finals, [2040]);
+});
+
+test('多个本机识别结果同时返回时，优先采用逐款价格与合计对平的候选', async () => {
+  const weak = `deskuser4100
+Sokobond Express ¥20.30
+Paper Harbor ¥26.00
+实付 ¥45.00`;
+  const good = `deskuser4100
+Sokobond Express ¥20.30
+Paper Harbor ¥26.00
+实付 ¥46.30`;
+  const desk = createDesk({
+    platform: makePlatform(), storage: seedLegacyPositions(repository()),
+    recognize: async () => ({ available: true, text: weak, variants: [weak, good] }),
+    launch: async () => {},
+  });
+  const scan = await desk.scan({ image });
+  assert.deepEqual(scan.finals, [4630]);
+  assert.deepEqual(scan.lines.map(line => line.amount), [2030, 2600]);
+  assert.equal(scan.lines.reduce((sum, line) => sum + line.amount, 0), 4630);
 });

@@ -39,6 +39,18 @@
 .quick-body>small svg{transform:translateY(2px)}
 .quick-body>small.blocked{color:var(--warn)}
 .store-games{margin:6px 0 14px}
+.task-space-name{display:flex;flex-direction:column;gap:7px;margin:12px 0;padding:13px 14px;border:1px solid #bedbce;border-radius:11px;background:#f2f9f5}
+.task-space-name span{font-size:.82rem;color:#557068}
+.task-space-name strong{font-size:1rem;line-height:1.55;color:#174f3e;overflow-wrap:anywhere}
+.task-space-name small{font-size:.82rem;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+dialog.multi-store-result{width:min(530px,calc(100% - 30px))}
+dialog.multi-store-result .store-games{margin:4px 0 10px}
+dialog.multi-store-result .store-games .pair-item{gap:10px;padding:7px 0}
+dialog.multi-store-result .store-games .pair-item img{width:54px}
+dialog.multi-store-result .store-games .pair-item strong{font-size:.95rem}
+dialog.multi-store-result .task-space-name{gap:4px;margin:9px 0 7px;padding:10px 12px}
+dialog.multi-store-result .task-space-name strong{font-size:.96rem;line-height:1.5}
+dialog.multi-store-result .modal-body .hint{margin-top:8px;line-height:1.5}
 .pair-item,.result-row{border-bottom:1px solid var(--thin);gap:12px;padding:10px 0;overflow-wrap:anywhere}
 .pair-item img{width:75px;flex:none}
 .pair-item>span{flex:1;min-width:0}

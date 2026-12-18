@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/batch.css">
 <link rel="stylesheet" href="/order.css">
+<link rel="stylesheet" href="/refunds.css">
 <script src="/app.js" type="module"></script>
 </head>
 <body>
@@ -16,10 +17,11 @@
     <nav aria-label="主导航">
       <button data-act="home" aria-current="page"><i data-icon="layout"></i>采购工作台</button>
       <button data-act="history"><i data-icon="history"></i>提交记录<span id="pendingBadge" hidden></span></button>
+      <button data-act="refunds"><i data-icon="refund"></i>退款管理</button>
     </nav>
     <div class="nav-tools">
       <button id="sync" data-act="refresh" title="立即同步平台数据"><span class="dot"></span><span id="syncLabel">正在同步</span><i data-icon="refresh"></i></button>
-      <button class="icon-btn" data-act="settings" aria-label="浏览器设置" title="浏览器设置"><i data-icon="settings"></i></button>
+      <button class="icon-btn" data-act="settings" aria-label="Ego 设置" title="Ego 设置"><i data-icon="settings"></i></button>
       <span class="person"><b>采</b><span>采购人</span></span>
     </div>
   </div></header>
@@ -27,7 +29,7 @@
     <section id="notice" aria-live="polite"></section>
     <section id="loading" class="loading"><div class="pulse"></div><div class="pulse"></div><div class="pulse"></div><p>正在获取你的游戏清单…</p></section>
     <div id="workspace" hidden>
-      <div class="headbar"><h1>采购账号</h1><div class="account-tools"><button class="quiet" data-act="reminders"><i data-icon="bell"></i>购买提醒</button><button class="quiet" data-act="settings"><i data-icon="sliders"></i>浏览器设置</button><button class="quick-launch" data-act="quick"><i data-icon="launch"></i>多账号快开</button></div></div>
+      <div class="headbar"><h1>采购账号</h1><div class="account-tools"><button class="quiet" data-act="reminders"><i data-icon="bell"></i>购买提醒</button><button class="quiet" data-act="settings"><i data-icon="sliders"></i>Ego 设置</button><button class="quick-launch" data-act="quick"><i data-icon="launch"></i>多账号快开</button></div></div>
       <section id="accounts" aria-label="切换采购账号"></section>
       <div class="split" id="deskSplit">
         <section class="panel games">
@@ -40,6 +42,7 @@
       </div>
     </div>
     <div id="history" hidden></div>
+    <section id="refunds" aria-label="退款管理" hidden></section>
   </main>
   <dialog id="modal" aria-labelledby="modalTitle"></dialog>
   <input hidden type="file" id="orderFiles" multiple accept="image/png,image/jpeg,image/webp">
