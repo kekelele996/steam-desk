@@ -74,7 +74,8 @@ async function api(action,input) {
   const options=input?{method:'POST',headers:{'Content-Type':'application/json','X-Steam-Desk':'local'},body:JSON.stringify(input)}:{};
   let resp,body;
   try {
-    resp=await fetch('/api/'+action,{...options,cache:'no-store',signal:AbortSignal.timeout(action==='pairSubmit'?165000:['submit','orderSubmit'].includes(action)?85000:45000)});
+    const timeout=action==='pairSubmit'?165000:['scan','orderReview','review','pairReview','submit','orderSubmit'].includes(action)?85000:45000;
+    resp=await fetch('/api/'+action,{...options,cache:'no-store',signal:AbortSignal.timeout(timeout)});
     body=await resp.json();
   } catch { const e=new Error(['submit','pairSubmit','orderSubmit'].includes(action)?'提交结果待核实，请同步记录。请勿重新发送。':'本机服务暂时无法连接，请重新打开「游戏采购台」。');e.code='offline';throw e; }
   if (!resp.ok) {const e=new Error(body.message || '操作未完成，请重新同步。');e.code=body.code;throw e;}

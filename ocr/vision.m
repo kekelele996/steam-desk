@@ -1,9 +1,38 @@
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
+#import <dispatch/dispatch.h>
+
+// 用主读数定位右侧价格列，只复读价格左边的商品区域。超时仍使用整图结果。
+static NSArray<VNRecognizedTextObservation *> *reviewTitles(VNImageRequestHandler *handler,
+                                                           VNRecognizeTextRequest *first) {
+    CGRect prices = CGRectNull;
+    int count = 0;
+    for (VNRecognizedTextObservation *box in first.results) {
+        if (CGRectGetMinX(box.boundingBox) < 0.55) continue;
+        NSString *s = [box topCandidates:1].firstObject.string;
+        if (![s hasPrefix:@"¥"] && ![s hasPrefix:@"￥"] && ![s hasPrefix:@"CNY"]) continue;
+        prices = CGRectUnion(prices, box.boundingBox);
+        count++;
+    }
+    if (count < 2) return @[];
+    VNRecognizeTextRequest *review = [VNRecognizeTextRequest new];
+    review.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    review.recognitionLanguages = first.recognitionLanguages;
+    review.usesLanguageCorrection = NO;
+    CGRect area = CGRectMake(0, CGRectGetMinY(prices) - 0.02, CGRectGetMinX(prices), prices.size.height + 0.04);
+    review.regionOfInterest = CGRectIntersection(area, CGRectMake(0, 0, 1, 1));
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool { [handler performRequests:@[review] error:NULL]; }
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) return @[];
+    return review.results ?: @[];
+}
 
 // 每张图片在独立进程中处理，只返回识别出的文字。
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSData *data = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
@@ -33,6 +62,9 @@ int main(void) {
         CGImageRelease(image);
         if (![handler performRequests:@[request] error:NULL]) return 1;
 
+        NSArray<VNRecognizedTextObservation *> *second = argc == 2 && strcmp(argv[1], "--refine") == 0
+            ? reviewTitles(handler, request) : @[];
+
         // Vision 可能按列返回结果。按文字框的纵向中心重建同一行，避免把
         // 第一款的单价读成最终实付。中心不齐的两行不作推断。
         NSArray *ordered = [request.results sortedArrayUsingComparator:^NSComparisonResult(VNRecognizedTextObservation *a, VNRecognizedTextObservation *b) {
@@ -61,7 +93,8 @@ int main(void) {
             NSMutableArray *parts = [NSMutableArray array];
             NSMutableString *label = [NSMutableString string];
             for (VNRecognizedTextObservation *box in row) {
-                NSString *text = [box topCandidates:1].firstObject.string;
+                NSArray<VNRecognizedText *> *readings = [box topCandidates:3];
+                NSString *text = readings.firstObject.string;
                 if (!text.length) continue;
                 [label appendString:text];
                 if ([privateLabel firstMatchInString:label options:0 range:NSMakeRange(0,label.length)]) {
@@ -69,7 +102,20 @@ int main(void) {
                     [parts addObject:@[@0, @"确认代码"]];
                     break;
                 }
-                [parts addObject:@[@(CGRectGetMinX(box.boundingBox)), text]];
+                NSMutableOrderedSet<NSString *> *alternatives = [NSMutableOrderedSet orderedSet];
+                for (VNRecognizedText *candidate in readings) {
+                    if (candidate.confidence >= 0.5) [alternatives addObject:candidate.string];
+                }
+                for (VNRecognizedTextObservation *other in second) {
+                    CGRect a = box.boundingBox, b = other.boundingBox;
+                    CGRect overlap = CGRectIntersection(a, b);
+                    if (CGRectIsEmpty(overlap) || overlap.size.width * overlap.size.height <
+                        0.8 * MAX(a.size.width * a.size.height, b.size.width * b.size.height)) continue;
+                    VNRecognizedText *candidate = [other topCandidates:1].firstObject;
+                    if (candidate.confidence >= 0.5) [alternatives addObject:candidate.string];
+                }
+                [alternatives removeObject:text];
+                [parts addObject:@[@(CGRectGetMinX(box.boundingBox)), text, alternatives.array]];
             }
             if (parts.count) [lines addObject:parts];
         }

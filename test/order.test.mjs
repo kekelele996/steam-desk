@@ -190,7 +190,11 @@ test('逐款识别价合计与最终结算不一致或缺失时，不自动回�
     assert.equal(status.canReview, false);
     const message = pricingMessage(d, account.games, status);
     if (mode === 'sum') assert.match(message, /截图逐款合计 ¥58\.33，与最终结算 ¥58\.43 不一致/);
-    else assert.match(message, /截图逐款金额未完整识别，无法与最终结算 ¥58\.43 对账/);
+    else {
+      assert.match(message, /截图逐款金额未完整识别，无法与最终结算 ¥58\.43 对账/);
+      assert.match(message, /请核对《RunBean Galactic》的单价/);
+      assert.match(message, /《挂机神话》截图为 ¥6\.03，当前填写 ¥9\.00/);
+    }
 
     d.parts = settled.map(money);
     const corrected = orderStatus(data, account, basket);
